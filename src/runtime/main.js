@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const readline = require('node:readline');
 const { createRelay } = require('./relay');
 const { backupHandlers } = require('./webdav');
+const { readBrowserLogin, loginTimeLeft, withinLoginBudget } = require('./browser-login');
 let relay;
 let strategy = 'order';
 
@@ -17,6 +18,7 @@ const DATE_FORMAT = new Intl.DateTimeFormat('sv-SE');
 const LEDGER_LIMIT = 500;
 const siteLocks = new Map();
 const startedCheckins = new Map();
+const loginCaptures = new Map();
 let scheduleTimer = null;
 let checkinController = new AbortController();
 let checkinProgress = null;
@@ -340,7 +342,7 @@ function panelFailure(response, label) {
   const reason = String(body?.reason ?? body?.code ?? '');
   const hint = String(body?.message || body?.msg || '');
   if (status === 401 || /^(?:401|INVALID_TOKEN|UNAUTHORIZED|TOKEN_(?:EXPIRED|REVOKED))$/i.test(reason) || /invalid token|token expired|登录已失效|自动续期失败/i.test(hint)) {
-    return `${label}（HTTP ${status || '未知'}）· 请重新授权签到，使用站点签发的面板访问令牌。模型 API Key 仅用于模型服务。`;
+    return `${label}（HTTP ${status || '未知'}）· 请重新授权签到，可通过“抓取登录态”重新登录导入，或填写站点支持的面板访问令牌 / Cookie。模型 API Key 仅用于模型服务。`;
   }
   if (status === 403 || /CAPTCHA|TURNSTILE|人机验证|验证码/i.test(reason+' '+hint)) return `${label}（HTTP ${status}）· 请在网站检查账号权限或完成人工验证。`;
   if (status === 429) return `${label}（HTTP 429）· 站点限流，请稍后再试。`;
@@ -360,7 +362,10 @@ function parseProfile(site, account, profile, elapsedMs) {
   const user = profile.json?.data;
   if (!panelOK(profile, site) || !isRecord(user)) throw new Error(panelFailure(profile, '读取账号资料失败'));
   const userId = user.id == null ? '' : checkedUserId(user.id);
-  if (site.family === 'sub2api') {
+  if (account._requireUserId) rejectLoginSecretEcho({user:String(user.username || user.display_name || user.name || account.name),userId},
+    account._loginCandidates || [{authType:account.authType,credential:account._refreshToken ? JSON.stringify({accessToken:account._credential,refreshToken:account._refreshToken}) : account._credential}]);
+  if (account._requireUserId && !userId) throw new Error('站点未返回账号 ID，无法安全确认登录态，请使用手动授权。');
+  if (site.family === 'sub2api' || account._requireUserId) {
     if (!userId && site.profilePath === '/api/v1/auth/me') throw new Error('站点未返回面板用户 ID，无法确认账号，请检查授权。');
     if (account.userId && userId !== account.userId) throw new Error('站点返回的用户 ID 与此账号不符，请检查授权或另建账号。');
   }
@@ -526,16 +531,18 @@ async function requestJson(site, account, route, options = {}) {
     : new URL(normalizeSameOriginPath(route), `${new URL(site.baseUrl).origin}/`).toString();
   const send = async (target, requestUrl, method, body, timeout) => {
     try {
-      const response = await hostCall('host.http.request', {
+      if (target._loginDeadline) timeout = Math.min(timeout,Math.floor(loginTimeLeft(target._loginDeadline)/1000));
+      const call = () => hostCall('host.http.request', {
         url:requestUrl, method, headers:{Accept:'application/json',...extraHeaders,...authHeaders(target),...(body===undefined?{}:{'Content-Type':'application/json'})},
         ...(body===undefined?{}:{body:JSON.stringify(body)}), timeout
       });
+      const response = target._loginDeadline ? await withinLoginBudget(call,target._loginDeadline) : await call();
       if (response?.truncated) return {status:0,body:'站点返回内容过大'};
       const responseBody = typeof response?.body === 'string' ? (target._credential ? response.body.replaceAll(target._credential,'[redacted]') : response.body) : '';
       let json = null;
       try { json = JSON.parse(responseBody); } catch {}
       return {status:Number(response?.status)||0,body:responseBody,json,headers:response?.headers};
-    } catch (error) { return {status:0,body:safeError(error),json:null}; }
+    } catch (error) { if (error.code === 'LOGIN_TIMEOUT') throw error; return {status:0,body:safeError(error),json:null}; }
   };
   let response = await send(account,url,options.method||'GET',options.body,options.timeout||15);
   if (options.signal?.aborted) throw new Error('签到任务已停止');
@@ -1092,19 +1099,116 @@ async function removeSite(params) {
   return removed.public;
 }
 
-async function saveAccount(params) {
+function loginStamp(site, accountId) {
+  const account = site.accounts.find(item => item.id === accountId);
+  return JSON.stringify({baseUrl:site.baseUrl,family:site.family,profilePath:site.profilePath,
+    checkinStatusPath:site.checkinStatusPath,checkinPath:site.checkinPath,enabled:site.enabled,
+    account:account ? {id:account.id,name:account.name,userId:account.userId,authType:account.authType,
+      enabled:account.enabled,routed:account.routed,vaultRef:account.vaultRef,
+      credentialSaved:account.credentialSaved,modelKeySaved:account.modelKeySaved} : null});
+}
+
+function assertLoginImport(capture, site) {
+  if (capture.saveDeadline) loginTimeLeft(capture.saveDeadline);
+  if (loginCaptures.get(capture.id) !== capture || Date.now() >= capture.preview.expiresAt) throw new Error('登录态预览已过期，请重新抓取。');
+  if (loginStamp(site, capture.preview.accountId) !== capture.stamp) throw new Error('站点或账号已修改，请重新抓取登录态。');
+}
+
+function rejectLoginSecretEcho(profile,candidates) {
+  const values = candidates.flatMap(candidate => {
+    if (candidate.authType === 'cookie') return [candidate.credential,...candidate.credential.split(';').map(part => part.slice(part.indexOf('=')+1).trim())];
+    const parts = credentialParts(candidate.credential);
+    return [parts.accessToken,parts.refreshToken];
+  }).filter(Boolean);
+  if ([profile.user,profile.userId].some(value => values.some(secret => String(value).includes(secret)))) {
+    throw Object.assign(new Error('站点返回的账号资料包含敏感字段，已停止导入，请使用手动授权。'),{code:'LOGIN_SECRET_ECHO'});
+  }
+}
+
+async function captureLogin(params) {
+  if (params.confirmed !== true) throw new Error('请先确认只读取此站点的本人登录态。');
+  const siteId = text(params.siteId, '站点', 80);
+  const accountId = params.accountId ? text(params.accountId, '账号', 80) : '';
+  const deadline = Date.now()+50_000;
+  if (siteLocks.has('login-capture:'+siteId)) throw new Error('此站点正在抓取登录态，请等待本次结果。');
+  return locked('login-capture:'+siteId, async () => {
+    const state = await readState();
+    const site = findSite(state, siteId);
+    const existing = accountId ? findAccount(state,siteId,accountId) : null;
+    if (!existing && site.accounts.length >= 20) throw new Error('每站最多 20 个账号，请选择已有账号。');
+    const stamp = loginStamp(site,accountId);
+    const candidates = await readBrowserLogin(hostCall,site,params.sessionId,deadline);
+    const verified = [];
+    let mismatch = false;
+    for (const candidate of candidates) {
+      const parts = credentialParts(candidate.credential);
+      const target = {id:accountId || 'preview',name:existing?.name || '网页登录账号',authType:candidate.authType,
+        userId:existing?.userId || candidate.userId || '',_credential:parts.accessToken,_refreshToken:'',_noPersistRefresh:true,_requireUserId:true,_loginDeadline:deadline,_loginCandidates:candidates};
+      const started = Date.now();
+      const response = await requestJson(site,target,site.profilePath,{method:'GET',noRefresh:true});
+      if (!panelOK(response,site) || !isRecord(response.json?.data) || response.json.data.id == null) continue;
+      if (existing?.userId && String(response.json.data.id) !== existing.userId) { mismatch = true; continue; }
+      let profile;
+      try { profile = parseProfile(site,target,response,Date.now()-started); } catch (error) { if (error.code === 'LOGIN_SECRET_ECHO') throw error; continue; }
+      verified.push({candidate,profile,target});
+    }
+    if (!verified.length) throw new Error(mismatch ? '网页登录账号与所选账号不匹配。请切换网页登录账号，或选择新建账号；原授权未变更。' : '未能验证网页登录态。请确认已登录、站点类型和资料接口正确；HttpOnly Cookie、过期令牌或特殊鉴权需手动授权。原授权未变更。');
+    if (new Set(verified.map(item => item.profile.userId)).size !== 1) throw new Error('网页存在多个账号的登录态，无法唯一确认。请退出其他账号或选择已有账号后重试。');
+    const {candidate,profile,target} = verified[0];
+    let balance = profile.balance;
+    if (balance !== null && !profile.directBalance) balance /= profile.quotaPerUnit || await configuredQuota(site,target);
+    const currentSite = findSite(await readState(),siteId);
+    if (loginStamp(currentSite,accountId) !== stamp) throw new Error('站点或账号已修改，请重新抓取登录态。');
+    for (const [id,capture] of loginCaptures) {
+      if (capture.preview.siteId === siteId && capture.preview.accountId === accountId && !capture.saving) {
+        clearTimeout(capture.timer); loginCaptures.delete(id);
+      }
+    }
+    if (loginCaptures.size >= 20) throw new Error('待确认登录态过多，请先关闭其他导入窗口。');
+    loginTimeLeft(deadline);
+    const id = randomId(), expiresAt = Date.now()+5*60_000;
+    const preview = {siteId,accountId,siteName:site.name,name:profile.user,userId:profile.userId,
+      authType:candidate.authType,balance,source:candidate.source,expiresAt};
+    const capture = {id,preview,stamp,credential:candidate.credential,saving:false};
+    capture.timer = setTimeout(() => loginCaptures.delete(id),5*60_000);
+    capture.timer.unref();
+    loginCaptures.set(id,capture);
+    return {captureId:id,preview:{...preview}};
+  });
+}
+
+async function saveLogin(params) {
+  if (params.confirmed !== true) throw new Error('请确认预览中的账号后再保存登录态。');
+  const capture = loginCaptures.get(params.captureId);
+  if (!capture) throw new Error('登录态预览已过期或取消，请重新抓取。');
+  if (capture.saving) throw new Error('正在保存登录态，请等待结果。');
+  capture.saving = true;
+  capture.saveDeadline = Date.now()+50_000;
+  try {
+    const site = findSite(await readState(),capture.preview.siteId);
+    assertLoginImport(capture,site);
+    const account = capture.preview.accountId ? findAccount({sites:[site]},site.id,capture.preview.accountId) :
+      {name:text(params.name || capture.preview.name,'账号名称',100),enabled:true,routed:false};
+    return await saveAccount({siteId:site.id,account:{...account,authType:capture.preview.authType,userId:capture.preview.userId},credential:capture.credential},capture);
+  } finally {
+    clearTimeout(capture.timer);
+    loginCaptures.delete(capture.id);
+  }
+}
+
+async function saveAccount(params, loginImport = null) {
   const accountId = typeof params.account?.id === 'string' ? params.account.id : '';
-  if (!accountId) return saveAccountUnlocked(params);
+  if (!accountId) return saveAccountUnlocked(params, loginImport);
   const siteId = text(params.siteId, '站点', 80);
   const lockKey = `${siteId}:${accountId}`;
   if (startedCheckins.has(lockKey)) throw new Error('该账号有签到任务正在进行，请完成后再编辑');
   return locked(lockKey, async () => {
     if (startedCheckins.has(lockKey)) throw new Error('该账号有签到任务正在进行，请完成后再编辑');
-    return saveAccountUnlocked(params);
+    return saveAccountUnlocked(params, loginImport);
   });
 }
 
-async function saveAccountUnlocked(params) {
+async function saveAccountUnlocked(params, loginImport = null) {
   const siteId = text(params.siteId, '站点', 80);
   const incoming = params.account;
   if (!isRecord(incoming)) throw new Error('账号配置无效');
@@ -1116,7 +1220,8 @@ async function saveAccountUnlocked(params) {
   if (rawCredential) {
     validateCredential(rawCredential);
     snapshot = findSite(await readState(), siteId);
-    if (snapshot.family === 'sub2api') {
+    if (loginImport) assertLoginImport(loginImport, snapshot);
+    if (snapshot.family === 'sub2api' || loginImport) {
       const existing = accountId ? snapshot.accounts.find(a => a.id === accountId) : null;
       if (!accountId) accountId = randomId();
       const parts=credentialParts(rawCredential);
@@ -1126,10 +1231,15 @@ async function saveAccountUnlocked(params) {
       const access = parts.accessToken.replace(/^Bearer\s+/i, '');
       if (/^sk-/i.test(access) || access === key) throw new Error('模型 API Key 不能用于签到，请填写站点签发的面板访问令牌。');
       if (!parts.refreshToken && candidate.authType !== 'cookie' && !/^[\x21-\x7e]+$/.test(access)) throw new Error('面板访问令牌格式无效。');
-      verified = await readStatus(snapshot, candidate, undefined, undefined, false);
+      if (loginImport) {
+        candidate.userId = loginImport.preview.userId; candidate._requireUserId = true;
+        candidate._loginDeadline = loginImport.saveDeadline;
+      }
+      verified = await readStatus(snapshot, candidate, undefined, undefined, !!loginImport);
       verifiedCredential = candidate._credential;
       verifiedRefreshToken = candidate._refreshToken || '';
-      if (verified.balance !== null && !verified.directBalance) verified.balance /= verified.quotaPerUnit || 1;
+      if (loginImport && verified.userId !== loginImport.preview.userId) throw new Error('登录账号已变化，请重新抓取登录态。');
+      if (verified.balance !== null && !verified.directBalance) verified.balance /= verified.quotaPerUnit || (snapshot.family === 'sub2api' ? 1 : await configuredQuota(snapshot, candidate));
     }
   }
   if (!accountId) accountId = randomId();
@@ -1143,6 +1253,7 @@ async function saveAccountUnlocked(params) {
     result = await withState(async state => {
     const site = findSite(state, siteId);
     const old = site.accounts.find(item => item.id === accountId);
+    if (loginImport) assertLoginImport(loginImport, site);
     if (!old && site.accounts.length >= 20) throw new Error('每站最多 20 个账号');
     if (snapshot && (snapshot.baseUrl !== site.baseUrl || snapshot.profilePath !== site.profilePath || snapshot.family !== site.family ||
       snapshot.accounts.find(a => a.id === accountId)?.vaultRef !== old?.vaultRef)) throw new Error('站点或账号已在验证期间变更，请重新打开账号设置');
@@ -1152,7 +1263,7 @@ async function saveAccountUnlocked(params) {
     oldModelKeySaved = old?.modelKeySaved === true;
     replaceVault = !old || !!rawCredential || !!key || params.clearModelKey === true;
     const userId = site.family === 'sub2api' ? (old?.userId || verified?.userId || incoming.userId || '') : incoming.userId ?? old?.userId;
-    const identityChanged = !!old && String(userId || '') !== old.userId;
+    const identityChanged = !loginImport && !!old && String(userId || '') !== old.userId;
     const account = normalizeAccount({ ...old, name:incoming.name, userId, authType:incoming.authType ?? old?.authType,
       enabled:incoming.enabled, routed:incoming.routed, id:accountId, vaultRef:replaceVault ? randomId() : old.vaultRef,
       credentialSaved: !!rawCredential || old?.credentialSaved,
@@ -1167,7 +1278,7 @@ async function saveAccountUnlocked(params) {
         const accessToken = verifiedCredential || parts.accessToken;
         const refreshToken = verifiedCredential ? verifiedRefreshToken : parts.refreshToken;
         let saved=refreshToken?JSON.stringify({accessToken,refreshToken}):accessToken;
-        if (site.family==='sub2api' && !refreshToken && oldCredentialSaved) {
+        if (!loginImport && account.authType === 'bearer' && old?.authType === 'bearer' && site.family==='sub2api' && !refreshToken && oldCredentialSaved) {
           const previous=credentialParts(await loadCredential(oldVault));
           if (previous.refreshToken) saved=JSON.stringify({accessToken,refreshToken:previous.refreshToken});
         }
@@ -1189,6 +1300,7 @@ async function saveAccountUnlocked(params) {
     }
     if (identityChanged) Object.assign(account, {checkedDate:'',lastBalance:null,totalIncome:0,balanceUpdatedAt:0,routed:false});
     if (verified) applyProfile(account, verified);
+    if (loginImport) assertLoginImport(loginImport, site);
     if (old) site.accounts[site.accounts.indexOf(old)] = account;
     else site.accounts.push(account);
     return { account: redact(account), state: uiPublicState(state) };
@@ -1515,6 +1627,8 @@ const hookHandlers = {
   },
   'hooks.stop': async () => {
     clearInterval(scheduleTimer); scheduleTimer = null;
+    for (const capture of loginCaptures.values()) clearTimeout(capture.timer);
+    loginCaptures.clear();
     checkinController.abort();
     await Promise.allSettled([...startedCheckins.values()]);
     await gateway({action:'stop'});
@@ -1538,7 +1652,15 @@ const uiHandlers = {
   ...backupHandlers(hostCall, exportBackup, encryptBackup, parseBackup),
   'ui.saveSite': saveSite,
   'ui.deleteSite': removeSite,
-  'ui.saveAccount': saveAccount,
+  'ui.saveAccount': params => saveAccount(params),
+  'ui.captureLogin': captureLogin,
+  'ui.saveLogin': saveLogin,
+  'ui.cancelLogin': params => {
+    const capture = loginCaptures.get(params.captureId);
+    if (capture?.saving) throw new Error('正在保存登录态，请等待结果。');
+    if (capture) { clearTimeout(capture.timer); loginCaptures.delete(params.captureId); }
+    return {cancelled:true};
+  },
   'ui.deleteAccount': removeAccount,
   'ui.setSettings': async params => withState(state => {
     const settings = params.settings;

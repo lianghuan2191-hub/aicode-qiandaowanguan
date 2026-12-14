@@ -45,7 +45,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const COLLAPSED = 48, WIDTH = 340, HEIGHT = 440, VERSION = '1.3.0';
+  const COLLAPSED = 48, WIDTH = 340, HEIGHT = 440, VERSION = '1.4.0';
   let expanded = false, timer, off, revision = 0, data = null, press = null, lastRequests = null;
   const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',useGrouping:false});
   function amount(value) { return value == null || !Number.isFinite(Number(value)) ? '—' : usd.format(Number(value)); }

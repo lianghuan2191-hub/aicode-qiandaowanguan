@@ -1,11 +1,11 @@
 {
   "name": "checkin-gateway-aicode-plugin",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "AiCode multi-site check-in gateway plugin",
   "scripts": {
     "build": "node build.cjs",
     "test": "node build.cjs && node --test tests/*.test.cjs",
-    "check": "node build.cjs && node --check dist/main.js && node --check dist/relay.js && node --check dist/dav.js && node --check dist/webdav.js && node --test tests/*.test.cjs"
+    "check": "node build.cjs && node --check dist/main.js && node --check dist/browser-login.js && node --check dist/relay.js && node --check dist/dav.js && node --check dist/webdav.js && node --test tests/*.test.cjs"
   }
 }

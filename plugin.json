@@ -1,13 +1,13 @@
 {
   "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
   "manifestVersion": 1,
-  "id": "local.checkin-gateway",
+  "id": "lianghuan2191-hub.checkin-gateway",
   "name": {
     "default": "Check-in Gateway",
     "zh-CN": "签到网关"
   },
-  "version": "1.3.0",
-  "publisher": "local",
+  "version": "1.4.0",
+  "publisher": "lianghuan2191-hub",
   "repository": "https://github.com/lianghuan2191-hub/aicode-qiandaowanguan",
   "description": {
     "default": "A local multi-site check-in dashboard for New API, Veloera, One API, Sub2API and compatible relay sites. The optional loopback OpenAI relay only uses separate upstream model keys explicitly opted into routing.",

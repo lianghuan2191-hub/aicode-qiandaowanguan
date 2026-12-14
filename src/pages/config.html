@@ -36,7 +36,7 @@
   <div class="footer">签到网关 v__PLUGIN_VERSION__ · 构建 __BUILD_TIME__ · 仅对你自行配置且有权访问的站点发起请求 · 挑战验证请在站点人工完成</div>
 </div>
 <div id="dialog-root"></div>
-<div id="browser-approval" hidden><section class="panel" role="dialog" aria-modal="true" aria-label="允许打开网页"><h2>在 AiCode 内置浏览器新建标签页</h2><p id="browser-target"></p><p>请在站点页面自行登录或签到。插件只打开网页，不读取浏览器登录信息。</p><div class="form-end"><button id="browser-deny" type="button" class="btn">取消</button><button id="browser-allow" type="button" class="btn primary">仅允许这次</button></div></section></div>
+<div id="browser-approval" hidden><section class="panel" role="dialog" aria-modal="true" aria-labelledby="browser-title"><h2 id="browser-title">在 AiCode 内置浏览器新建标签页</h2><p id="browser-target"></p><p id="browser-step"></p><p id="browser-description">请在站点页面自行登录或签到。此入口只打开网页，不读取浏览器登录信息。</p><div class="form-end"><button id="browser-deny" type="button" class="btn">取消</button><button id="browser-allow" type="button" class="btn primary">仅允许这次</button></div></section></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="./assets/app.js"></script>
 <script>
@@ -44,7 +44,7 @@
 (function () {
   const $ = selector => document.querySelector(selector);
   const model = { state: null, tab: 'sites', busy: new Set(), exportText: '', loadError: '', checkinProgress: null, progressTimer: null };
-  let toastTimer;
+  let toastTimer, loginDialog = null, browserApproval = null;
   function esc(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char])); }
   function money(value) { if (value == null) return '—'; const number = Number(value); return Number.isFinite(number) ? '$' + number.toFixed(2) : '—'; }
   function call(handler, args) { return window.aicode.invoke(handler, args || {}); }
@@ -102,7 +102,7 @@
     const accounts = site.accounts || [];
     const stateTag = site.enabled ? `<span class="badge good">已启用</span>` : `<span class="badge">已停用</span>`;
     return `<article class="site"><div class="site-head"><div style="min-width:0"><div class="row"><span class="site-name">${esc(site.name)}</span>${stateTag}<span class="badge">${esc(site.family)}</span></div><div class="site-url">${esc(site.baseUrl)}</div></div><button class="btn icon" data-action="edit-site" data-site="${esc(site.id)}" aria-label="编辑站点">⋯</button></div>`+
-      `<div class="actions"><button class="btn primary small" data-action="checkin-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>一键签到</button><button class="btn small" data-action="refresh-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>刷新余额</button><button class="btn small" data-action="models-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>拉取模型</button><button class="btn small" data-action="probe-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>只读检测</button><button class="btn small" data-action="external-login" data-site="${esc(site.id)}">外部登录</button><button class="btn small" data-action="open-site" data-site="${esc(site.id)}">内置浏览器</button><button class="btn small danger" data-action="delete-site" data-site="${esc(site.id)}">删除</button></div>`+
+      `<div class="actions"><button class="btn primary small" data-action="checkin-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>一键签到</button><button class="btn small" data-action="refresh-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>刷新余额</button><button class="btn small" data-action="models-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>拉取模型</button><button class="btn small" data-action="probe-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>只读检测</button><button class="btn small" data-action="external-login" data-site="${esc(site.id)}">外部登录</button><button class="btn small" data-action="open-site" data-site="${esc(site.id)}">内置浏览器</button><button class="btn small soft" data-action="capture-login" data-site="${esc(site.id)}">抓取登录态</button><button class="btn small danger" data-action="delete-site" data-site="${esc(site.id)}">删除</button></div>`+
       `<div class="section-title" style="margin-top:12px"><h2>账号 · ${accounts.length}</h2><button class="btn small soft" data-action="add-account" data-site="${esc(site.id)}">＋ 添加账号</button></div>`+
       (accounts.length ? `<div class="accounts">${accounts.map(account => accountCard(site, account)).join('')}</div>` : `<div class="hint">请添加账号。签到授权与模型密钥分开保存。</div>`) + `</article>`;
   }
@@ -120,7 +120,7 @@
     const income = '累计进账 ' + money(account.totalIncome);
     const uncertain = account.lastError?.includes('未能确认今日签到状态');
     const auth = site.family === 'sub2api' || needsAuth ? `<button class="btn ${needsAuth?'primary':'soft'} small" data-action="authorize-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}">${account.credentialSaved?'更新签到授权':'授权签到'}</button>` : '';
-    return `<div class="account"><div class="account-head"><span class="account-name">${esc(account.name)}</span><button class="btn icon" data-action="edit-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" aria-label="编辑账号">⋯</button></div><div class="account-meta">${badges}<span>${esc(balance)}</span><span>${esc(income)}</span>${account.models?.length ? `<span>${account.models.length} 个模型</span>` : ''}</div>${account.lastError ? `<div class="action-error">${esc(account.lastError)}</div>` : ''}<div class="actions">${auth}<button class="btn ${needsAuth?'':'primary'} small" data-action="checkin-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${!account.credentialSaved || disabled?'disabled':''}>${uncertain ? '确认后重试' : checked ? '核对已签' : '签到'}</button><button class="btn small" data-action="refresh-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${disabled?'disabled':''}>刷新</button><button class="btn small" data-action="models-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${disabled?'disabled':''}>模型</button></div></div>`;
+    return `<div class="account"><div class="account-head"><span class="account-name">${esc(account.name)}</span><button class="btn icon" data-action="edit-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" aria-label="编辑账号">⋯</button></div><div class="account-meta">${badges}<span>${esc(balance)}</span><span>${esc(income)}</span>${account.models?.length ? `<span>${account.models.length} 个模型</span>` : ''}</div>${account.lastError ? `<div class="action-error">${esc(account.lastError)}</div>` : ''}<div class="actions">${auth}<button class="btn small soft" data-action="capture-login" data-site="${esc(site.id)}" data-account="${esc(account.id)}">更新登录态</button><button class="btn ${needsAuth?'':'primary'} small" data-action="checkin-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${!account.credentialSaved || disabled?'disabled':''}>${uncertain ? '确认后重试' : checked ? '核对已签' : '签到'}</button><button class="btn small" data-action="refresh-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${disabled?'disabled':''}>刷新</button><button class="btn small" data-action="models-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${disabled?'disabled':''}>模型</button></div></div>`;
   }
   function renderResults() { return model.resultsHtml ? `<section class="panel" aria-live="polite"><div class="section-title"><h2>操作结果</h2><button class="btn small" data-action="close-results">收起</button></div><div class="result-list">${model.resultsHtml}</div></section>` : ''; }
   function resultMarkup(item) { const good = item.status === 'success' || item.status === 'already' || item.status === 'ok'; const type = good ? 'good' : 'fail'; const reward = item.reward > 0 ? ` · 进账 ${money(item.reward)}` : ''; const label = item.status === 'success' ? '签到成功' : item.status === 'already' ? '今日已签到' : item.status === 'unknown' ? '待确认' : item.status === 'ok' ? '已完成' : '未完成'; return `<div class="result"><span class="badge ${type}">${esc(label)}</span> ${esc(item.site || '')}${item.account ? ` / ${esc(item.account)}` : ''}${reward}<div class="hint">${esc(item.message || (item.models ? `${item.models.length} 个模型` : `余额 ${money(item.balance)}`))}</div></div>`; }
@@ -180,7 +180,7 @@
     `<section class="panel"><h2>数据备份与恢复</h2><p>默认备份仅含配置、余额缓存和账本，不含登录凭据。若包含 API Key / Cookie，必须用口令加密后再导出。</p><div class="field"><label for="backup-pass">备份加密口令（至少 8 个字符；只用于本次操作）</label><input id="backup-pass" type="password" autocomplete="new-password" placeholder="包含敏感凭据时必填"></div><div class="toggle-row"><label for="include-credentials">在加密备份内包含已保存的敏感凭据</label><input id="include-credentials" type="checkbox"></div><div class="form-end"><button class="btn" data-action="export">生成备份</button><button class="btn" data-action="import">粘贴并恢复备份</button></div><div class="field" style="margin-top:10px"><label for="backup-data">备份文本</label><textarea id="backup-data" spellcheck="false" placeholder="在此处生成或粘贴 JSON 备份"></textarea></div><div class="form-end"><button class="btn" data-action="copy-backup">复制备份</button><button class="btn" data-action="save-backup">保存到插件数据目录</button></div><div class="hint" id="backup-path"></div></section>`+
     `<section class="panel"><h2>WebDAV 加密备份</h2><p>先保存 WebDAV 配置，再使用上方口令和凭据选项。上传会将最新配置整体加密，文件上限 480 KiB；下载只填入备份文本，需点击上方恢复按钮才会替换本地数据。</p>${field('HTTPS 文件地址','dav-url','','url','https://…/checkin.json')}
       <div class="form-grid">${field('用户名','dav-user','')}${field('应用密码（加密保存）','dav-password','','password','','autocomplete="off"')}</div><div class="actions"><button class="btn" data-action="dav-save">保存连接</button><button class="btn" data-action="dav-test">测试连接</button><button class="btn danger" data-action="dav-clear">忘记连接</button></div><div class="hint" id="dav-status"></div><div class="actions"><button class="btn" data-action="upload">加密上传</button><button class="btn" data-action="download">下载并校验</button></div></section>`+
-    `<section class="panel"><h2>运行边界</h2><p>只使用你自行配置且有权访问的站点官方接口；自定义接口限制为同源，不会尝试绕过验证码或站点风控。</p><p>内置浏览器和插件账号授权相互独立。浏览器中可手动登录、验证和签到；插件同步前请在账号卡片更新签到授权。</p></section>` +
+    `<section class="panel"><h2>运行边界</h2><p>只使用你自行配置且有权访问的站点官方接口；自定义接口限制为同源，不会尝试绕过验证码或站点风控。</p><p>内置浏览器登录不会自动授权插件。你可以手动输入签到凭据，或通过「抓取登录态」导入本人登录态：手动完成登录和验证码后，如提示授权，请逐次确认。仅读取所选站点登录字段与页面可读 Cookie，不支持 HttpOnly Cookie。确认预览后才由运行时保存，不改模型 Key、不签到。</p></section>` +
     `<section class="panel"><h2>诊断信息</h2><p>版本 ${esc(diagnostics.pluginVersion || '—')} · 构建 ${esc(diagnostics.buildTime || '—')}</p><p class="hint">源码指纹：${esc(diagnostics.sourceHash || '—')} · 数据状态：${diagnostics.stateReadable === false ? '不可读取' : '可读取'}</p><div class="form-end"><button class="btn small" data-action="diagnostics">刷新诊断</button></div></section>` + renderResults();
     const status = $('#dav-status');
     call('ui.davStatus').then(value => {
@@ -210,12 +210,13 @@
     const sub = site.family === 'sub2api';
     return `<section class="auth-box"><strong>签到与余额授权</strong>
       <div class="hint">${esc(site.baseUrl)} · ${esc(account.name || '新账号')}</div>
-      <div class="hint">插件与浏览器分别登录。${sub?'请使用站点签发的面板访问令牌，保存时会核对账号并读取余额和签到状态。':'请使用站点支持的账号授权方式。'}不要填写密码或模型 API Key。</div>
-      <div class="actions"><button type="button" class="btn small soft" data-action="open-site" data-site="${esc(site.id)}">内置浏览器打开</button><button type="button" class="btn small" data-action="external-login" data-site="${esc(site.id)}">系统浏览器打开</button></div>
-      ${sub ? '<input type="hidden" name="authType" value="bearer">' : `<div class="field"><label for="field-authType">授权方式</label><select id="field-authType" name="authType"><option value="bearer" ${account.authType!=='cookie'?'selected':''}>面板访问令牌</option><option value="cookie" ${account.authType==='cookie'?'selected':''}>登录 Cookie（仅适用支持的站点）</option></select></div>`}
+      <div class="hint">可手动输入本人签到凭据，或用「抓取登录态」导入本人网页登录态。${sub?'手动输入支持面板访问令牌、站点格式的刷新令牌或登录 Cookie，请选择对应授权方式；保存时会核对账号并读取余额和签到状态。':'请使用站点支持的账号授权方式。'}不要填写密码或模型 API Key。</div>
+      <div class="actions"><button type="button" class="btn small soft" data-action="open-site" data-site="${esc(site.id)}">内置浏览器打开</button><button type="button" class="btn small" data-action="external-login" data-site="${esc(site.id)}">系统浏览器打开</button>${account.id ? `<button type="button" class="btn small soft" data-action="capture-login" data-site="${esc(site.id)}" data-account="${esc(account.id)}">导入本人登录态</button>` : ''}</div>
+      <div class="hint">${account.id ? '导入将打开独立弹窗，需确认预览后保存。' : '新建账号如需网页登录态，请先自行保存或取消此表单，再从站点卡片的「抓取登录态」入口导入并新建账号。'}手动登录及验证码由你完成；仅读取所选站点登录字段与页面可读 Cookie，HttpOnly 不支持。不改模型 Key、不签到。</div>
+      <div class="field"><label for="field-authType">授权方式</label><select id="field-authType" name="authType"><option value="bearer" ${account.authType!=='cookie'?'selected':''}>面板访问令牌</option><option value="cookie" ${account.authType==='cookie'?'selected':''}>登录 Cookie（仅适用支持的站点）</option></select></div>
       <div class="form-grid">${sub ? '' : field('用户 ID（可选）','userId',account.userId,'text','仅站点需要时填写')}</div>
-      ${field(required ? '签到凭据' : account.credentialSaved ? '替换签到凭据（留空保留）' : '签到凭据（仅用网关可留空）','credential','','password',sub?'粘贴访问令牌或 access_token/refresh_token JSON，不要填写 sk- Key':'仅保存在 AiCode 加密库',`autocomplete="new-password" ${required?'required':''}`)}
-      ${sub ? '<div class="actions"><button type="button" class="btn small" data-action="paste-auth">从剪贴板粘贴面板令牌</button></div><div class="hint">请使用站点官方流程签发的本人面板访问令牌；如需刷新令牌，请按站点官方格式提供。不要从浏览器存储、开发者工具或网络请求中提取凭据，也不要把令牌发到聊天中。不要粘贴账号密码或模型 API Key。</div>' : ''}
+      ${field(required ? '签到凭据' : account.credentialSaved ? '替换签到凭据（留空保留）' : '签到凭据（仅用网关可留空）','credential','','password',sub?'按授权方式粘贴访问令牌、令牌 JSON 或 Cookie，不要填写 sk- Key':'仅保存在 AiCode 加密库',`autocomplete="new-password" ${required?'required':''}`)}
+      ${sub ? '<div class="actions"><button type="button" class="btn small" data-action="paste-auth">从剪贴板粘贴签到凭据</button></div><div class="hint">可以保留手动输入，或通过独立的登录态导入功能读取本人已登录页面的受支持字段。捕获值不会填回此表单、写入剪贴板或页面 storage；运行时在你确认后直接保存。不要把令牌发到聊天中，也不要粘贴账号密码或模型 API Key。</div>' : ''}
       <div class="hint">只在此设备上填写。若站点未提供授权方式，可在网页手动签到。</div><div id="auth-error" class="action-error" role="alert"></div></section>`;
   }
   function authorizeAccount(site, account) {
@@ -262,15 +263,130 @@
     const remove = $('[data-action="delete-credential"]'); if (remove) remove.onclick = async () => { if (!confirm('清除此账号的已保存凭据？')) return; try { await call('ui.deleteCredential',{siteId:site.id,accountId:account.id}); closeDialog(); await load(); message('凭据已清除'); } catch (error) { message('清除失败：' + error.message); } };
     const removeAccount = $('[data-action="delete-account"]'); if (removeAccount) removeAccount.onclick = async () => { if (!confirm(`删除账号「${current.name}」、凭据和该账号收益流水？`)) return; try { await call('ui.deleteAccount',{siteId:site.id,accountId:account.id}); closeDialog(); await load(); message('账号已删除'); } catch (error) { message('删除失败：' + error.message); } };
   }
+  function renderLoginDialog(site, account) {
+    if (!closeDialog()) return;
+    const dialog = {site, accountId:account?.id || site.accounts[0]?.id || '', name:'', capture:null, request:null, saving:false};
+    const options = site.accounts.map(item => `<option value="${esc(item.id)}" ${item.id===dialog.accountId?'selected':''}>${esc(item.name)} · ${esc(item.id)}</option>`).join('');
+    showDialog('导入本人网页登录态', `<div class="tip">请打开所选站点，在内置浏览器中手动完成本人账号登录及验证码，再返回点击「我已登录，抓取」。如提示授权，请逐次选择允许或拒绝浏览器操作。</div>
+      <p>${esc(site.name)} · ${esc(site.baseUrl)}</p><p class="hint">只读取所选站点登录字段与页面可读 Cookie；不支持 HttpOnly Cookie，不读取其他站点。捕获值不会写入表单、剪贴板或页面 storage。此流程不改模型 Key、不签到，确认保存前不会覆盖已有授权。</p>
+      <div class="field"><label for="login-account">保存到账号</label><select id="login-account">${options}<option value="" ${dialog.accountId?'':'selected'}>新建账号</option></select></div>
+      <div id="login-name-field" class="field"><label for="login-name">新建账号昵称（必填）</label><input id="login-name" type="text" autocomplete="off" placeholder="例如：主账号"></div>
+      <div class="actions"><button id="login-open" type="button" class="btn">打开内置浏览器</button><button id="login-capture" type="button" class="btn soft">我已登录，抓取</button></div>
+      <div id="login-status" class="hint" role="status" aria-live="polite"></div><div id="login-error" class="action-error" role="alert"></div><div id="login-preview" class="result-list" aria-live="polite"></div>
+      <div class="hint">预览临时保留 5 分钟。请核对站点、目标账号和登录用户 ID，再明确确认保存；关闭、切换账号或重试会取消旧预览。保存时会再次只读校验账号，请等待结果。</div>
+      <div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button><button id="login-save" type="button" class="btn primary" disabled>确认保存登录态</button></div>`);
+    loginDialog = dialog;
+    $('#login-account').onchange = event => {
+      if (dialog.saving) { event.target.value = dialog.accountId; return; }
+      invalidateLoginCapture(dialog);
+      dialog.accountId = event.target.value;
+      $('#login-error').textContent = '';
+      $('#login-status').textContent = '目标账号已更改，请重新抓取。';
+      updateLoginDialog(dialog);
+    };
+    $('#login-name').oninput = event => { dialog.name = event.target.value; updateLoginDialog(dialog); };
+    $('#login-open').onclick = () => { if (!dialog.saving && !dialog.request) return openInAiCode(site); };
+    $('#login-capture').onclick = () => captureLogin(dialog);
+    $('#login-save').onclick = () => saveLogin(dialog);
+    updateLoginDialog(dialog);
+  }
+  function updateLoginDialog(dialog) {
+    if (loginDialog !== dialog) return;
+    $('#login-account').disabled = dialog.saving;
+    $('#login-name-field').classList.toggle('hidden', Boolean(dialog.accountId));
+    $('#login-name').disabled = dialog.saving;
+    $('#login-open').disabled = Boolean(dialog.request || dialog.saving);
+    $('#login-capture').disabled = Boolean(dialog.request || dialog.saving);
+    $('#login-capture').textContent = dialog.request ? '抓取中…' : dialog.capture ? '重新抓取' : '我已登录，抓取';
+    $('#login-save').disabled = Boolean(!dialog.capture || dialog.request || dialog.saving || !dialog.accountId && !dialog.name.trim());
+    $('#login-save').textContent = dialog.saving ? '保存中，请等待…' : '确认保存登录态';
+    $('#dialog-root').querySelectorAll('[data-action="dialog-close"]').forEach(button => { button.disabled = dialog.saving; });
+    const preview = dialog.capture?.preview;
+    const target = dialog.accountId ? dialog.site.accounts.find(item => item.id === dialog.accountId) : null;
+    $('#login-preview').innerHTML = preview ? `<section class="result"><strong>请确认以下登录态</strong><div>站点：${esc(preview.siteName)} · ${esc(preview.siteId)}</div><div>保存到：${esc(target ? target.name + ' · ' + target.id : '新建账号 · ' + dialog.name.trim())}</div><div>登录账号：${esc(preview.name || '—')} · 用户 ID：${esc(preview.userId ?? '—')}</div><div>认证类型：${esc(preview.authType)}</div><div>余额：${money(preview.balance)}</div><div class="hint">来源：${esc(preview.source || '所选站点')} · 有效期至：${esc(preview.expiresAt ? new Date(preview.expiresAt).toLocaleString() : '抓取后 5 分钟')}</div><p>确认保存${target ? '将更新此账号的签到授权' : '将新建账号'}，不改模型 Key、不签到。</p></section>` : '';
+  }
+  async function cancelLoginCapture(captureId) {
+    if (!captureId) return true;
+    try { await call('ui.cancelLogin',{captureId}); return true; }
+    catch { message('临时登录态取消失败，未发起保存，请等待其过期后重试'); return false; }
+  }
+  function invalidateLoginCapture(dialog) {
+    const request = dialog.request, capture = dialog.capture;
+    dialog.request = null; dialog.capture = null;
+    request?.stop?.(true);
+    return cancelLoginCapture(capture?.id);
+  }
+  async function captureLogin(dialog) {
+    if (loginDialog !== dialog || dialog.saving || dialog.request) return;
+    if (browserBusy) return message('请先完成打开网页，再抓取登录态');
+    if (!window.aicode.tools?.pending || !window.aicode.tools.resolve) return message('当前宿主不支持逐次审批，请保留手动输入');
+    if (!dialog.accountId && !dialog.name.trim()) { $('#login-name').focus(); return message('请填写新建账号昵称'); }
+    const cancelled = invalidateLoginCapture(dialog);
+    const request = {accountId:dialog.accountId, stop:null};
+    dialog.request = request;
+    const active = () => loginDialog === dialog && dialog.request === request && dialog.accountId === request.accountId;
+    $('#login-error').textContent = ''; $('#login-status').textContent = '正在抓取，如提示授权，请逐次选择允许或拒绝…';
+    updateLoginDialog(dialog);
+    try {
+      if (!await cancelled) throw new Error('旧预览未能取消，请稍后重试');
+      if (!active()) return;
+      const sessionId = 'plugin:lianghuan2191-hub.checkin-gateway:capture-' + window.crypto.randomUUID();
+      request.stop = watchBrowserApprovals(sessionId, {
+        title:'允许读取所选站点的本人登录态？', target:dialog.site.name + ' · ' + dialog.site.baseUrl,
+        description:'本次仅列出标签页或读取所选站点登录字段与页面可读 Cookie。HttpOnly 不支持。不改模型 Key、不签到；如提示授权，请逐次确认，预览确认后才保存。'
+      });
+      const result = await call('ui.captureLogin',{siteId:dialog.site.id,accountId:request.accountId,sessionId,confirmed:true});
+      if (!active()) { await cancelLoginCapture(result?.captureId); return; }
+      if (!result?.captureId || result.preview?.siteId !== dialog.site.id || result.preview?.accountId !== request.accountId) {
+        await cancelLoginCapture(result?.captureId);
+        throw new Error('预览与所选站点或账号不一致，请重新抓取');
+      }
+      dialog.capture = {id:result.captureId,preview:result.preview};
+      $('#login-status').textContent = '抓取完成，尚未保存。请核对预览后点击「确认保存登录态」。';
+    } catch (error) {
+      if (active()) { $('#login-error').textContent = '未保存。' + (error.message || '抓取失败，请重试'); $('#login-status').textContent = ''; }
+    } finally {
+      request.stop?.();
+      if (active()) { dialog.request = null; updateLoginDialog(dialog); }
+    }
+  }
+  async function saveLogin(dialog) {
+    if (loginDialog !== dialog || dialog.saving || dialog.request || !dialog.capture) return;
+    const capture = dialog.capture, name = dialog.accountId ? '' : dialog.name.trim();
+    if (!dialog.accountId && !name) return message('请填写新建账号昵称');
+    if (capture.preview.siteId !== dialog.site.id || capture.preview.accountId !== dialog.accountId || new Date(capture.preview.expiresAt).getTime() <= Date.now()) {
+      invalidateLoginCapture(dialog); updateLoginDialog(dialog);
+      $('#login-error').textContent = '预览已失效或目标已更改，请重新抓取。'; return;
+    }
+    dialog.saving = true; updateLoginDialog(dialog);
+    $('#login-error').textContent = ''; $('#login-status').textContent = '正在校验并保存，请等待结果。';
+    try {
+      const result = await call('ui.saveLogin',{captureId:capture.id,confirmed:true,name});
+      dialog.capture = null; dialog.saving = false;
+      model.state = result.state; model.resultsHtml = '';
+      closeDialog(); render(); message('登录态已保存；模型 Key 未变更，未执行签到');
+    } catch (error) {
+      dialog.capture = null;
+      await cancelLoginCapture(capture.id);
+      $('#login-error').textContent = '未保存。' + (error.message || '请重新抓取后重试');
+      $('#login-status').textContent = '请重新抓取并核对预览。';
+    } finally { dialog.saving = false; updateLoginDialog(dialog); }
+  }
   function fitDialogViewport() {
     const heights = [window.innerHeight, window.visualViewport?.height].filter(value => Number.isFinite(value) && value > 0);
     if (heights.length) document.documentElement.style.setProperty('--app-height', Math.round(Math.min(...heights)) + 'px');
   }
   function showDialog(title, content) {
+    if (!closeDialog()) return;
     fitDialogViewport();
     $('#dialog-root').innerHTML = `<div class="dialog-back" data-action="backdrop"><section class="dialog" role="dialog" aria-modal="true"><div class="dialog-head"><h2>${esc(title)}</h2><button class="btn icon" type="button" data-action="dialog-close" aria-label="关闭">×</button></div>${content}</section></div>`;
   }
-  function closeDialog() { $('#dialog-root').innerHTML = ''; }
+  function closeDialog() {
+    if (loginDialog?.saving) { message('正在保存，请等待结果'); return false; }
+    if (loginDialog) { invalidateLoginCapture(loginDialog); loginDialog = null; }
+    $('#dialog-root').innerHTML = '';
+    return true;
+  }
   function findSite(id) { return model.state.sites.find(site => site.id === id); }
   function findAccount(site, id) { return site.accounts.find(account => account.id === id); }
   function startProgressPolling() {
@@ -349,15 +465,70 @@
     try { await window.aicode.fs.mkdir('data://exports'); await window.aicode.fs.write(`data://exports/${name}`,text); $('#backup-path').textContent = `已保存：data://exports/${name}`; message('备份已保存到插件数据目录'); }
     catch (error) { message('文件保存失败：' + error.message); }
   }
+  function watchBrowserApprovals(sessionId, text) {
+    if (browserApproval) throw new Error('请先完成当前浏览器审批');
+    const tools = window.aicode.tools, panel = $('#browser-approval');
+    const owner = {}, handled = new Set();
+    browserApproval = owner;
+    let poll, finished = false, cancelled = false, current = null, deciding = false;
+    const hide = () => {
+      if (browserApproval !== owner) return;
+      panel.hidden = true;
+      $('#browser-target').textContent = ''; $('#browser-step').textContent = '';
+      $('#browser-allow').onclick = $('#browser-deny').onclick = null;
+    };
+    const reject = approval => tools.resolve(approval.id,'reject').catch(() => {});
+    const checkApproval = async () => {
+      if (finished) return;
+      try {
+        const pending = await tools.pending(sessionId);
+        const approval = pending?.approval;
+        if (finished) {
+          if (cancelled && approval?.sessionId === sessionId && !handled.has(approval.id)) { handled.add(approval.id); await reject(approval); }
+          return;
+        }
+        if (approval?.sessionId === sessionId && approval.id && !handled.has(approval.id)) {
+          current = approval;
+          $('#browser-title').textContent = text.title;
+          $('#browser-target').textContent = text.target;
+          $('#browser-description').textContent = text.description;
+          $('#browser-step').textContent = [approval.toolName, approval.title, approval.summary].filter(Boolean).join(' · ');
+          $('#browser-allow').disabled = $('#browser-deny').disabled = false;
+          panel.hidden = false;
+          const decide = async choice => {
+            if (finished || deciding || current !== approval) return;
+            deciding = true; handled.add(approval.id);
+            $('#browser-allow').disabled = $('#browser-deny').disabled = true;
+            try { await tools.resolve(approval.id,choice); }
+            catch { message('本次审批已失效，请重新操作'); }
+            finally {
+              deciding = false; current = null;
+              if (!finished) { hide(); poll = setTimeout(checkApproval,350); }
+            }
+          };
+          $('#browser-allow').onclick = () => decide('once');
+          $('#browser-deny').onclick = () => decide('reject');
+          return;
+        }
+      } catch { if (!finished) message('读取浏览器审批失败，请取消或稍后重试'); }
+      if (!finished) poll = setTimeout(checkApproval,600);
+    };
+    poll = setTimeout(checkApproval,350);
+    return (cancel = false) => {
+      if (finished) return;
+      finished = true; cancelled = cancel; clearTimeout(poll);
+      if (cancel && current && !handled.has(current.id)) { handled.add(current.id); void reject(current); }
+      hide(); if (browserApproval === owner) browserApproval = null;
+    };
+  }
   let browserBusy = false;
   async function openInAiCode(site) {
     const tools = window.aicode.tools;
     if (!tools?.list || !tools.execute || !tools.pending || !tools.resolve) return message('当前宿主不支持此入口，请使用外部登录');
-    if (browserBusy) return message('正在打开网页，请稍候');
+    if (browserBusy || loginDialog?.request || loginDialog?.saving) return message('正在处理浏览器或保存请求，请稍候');
     browserBusy = true;
-    const panel = $('#browser-approval');
-    const sessionId = 'plugin:local.checkin-gateway:open-' + Date.now();
-    let poll, finished = false, shown = false;
+    const sessionId = 'plugin:lianghuan2191-hub.checkin-gateway:open-' + Date.now();
+    let stopApproval;
     try {
       const {url} = await call('ui.openSite',{siteId:site.id});
       if (new URL(url).origin !== new URL(site.baseUrl).origin) throw new Error('站点已更改，请刷新后重试');
@@ -365,40 +536,25 @@
       const browser = listed?.tools?.find(tool=>tool.type==='builtin' && /browser/i.test(tool.name) &&
         tool.inputSchema?.properties?.action?.enum?.includes('newTab'));
       if (!browser) throw new Error('当前没有可用的内置浏览器工具');
-      const checkApproval = async () => {
-        const pending = await tools.pending(sessionId).catch(()=>null);
-        const approval = pending?.approval;
-        if (finished || shown) return;
-        if (!approval || approval.sessionId !== sessionId || !browser.name) {
-          poll = setTimeout(checkApproval,600); return;
-        }
-        shown = true;
-        $('#browser-target').textContent = url;
-        panel.hidden = false;
-        const decide = async choice => {
-          if (panel.hidden) return;
-          panel.hidden = true;
-          try { await tools.resolve(approval.id, choice); }
-          catch { message('本次授权已失效，请重新打开网页'); }
-        };
-        $('#browser-allow').onclick = () => decide('once');
-        $('#browser-deny').onclick = () => decide('reject');
-      };
-      poll = setTimeout(checkApproval,350);
+      stopApproval = watchBrowserApprovals(sessionId, {
+        title:'在 AiCode 内置浏览器新建标签页', target:url,
+        description:'请在站点页面自行登录或签到。此入口只打开网页，不读取浏览器登录信息。'
+      });
       const result = await tools.execute(browser.name,{action:'newTab',url},{sessionId,timeoutMs:45000});
       if (result?.status === 'success') message('已在 AiCode 内置浏览器打开网页，请在那里继续登录或验证');
       else if (result?.code === 'TOOL_USER_REJECTED') message('已取消打开网页');
       else message('未能打开内置浏览器，请检查授权或使用外部登录');
     } catch { message('打开网页失败，请刷新站点或使用外部登录'); }
     finally {
-      finished = true; clearTimeout(poll); browserBusy = false; panel.hidden = true;
-      $('#browser-target').textContent = ''; $('#browser-allow').onclick = $('#browser-deny').onclick = null;
+      stopApproval?.(); browserBusy = false;
     }
   }
   async function onClick(event) {
     const tab = event.target.closest('[data-tab]');
     if (tab) { model.tab = tab.dataset.tab; model.resultsHtml = ''; render(); return; }
     const button = event.target.closest('[data-action]'); if (!button) return;
+    if (button.disabled) return;
+    if (loginDialog?.saving) return message('正在保存，请等待结果');
     const action = button.dataset.action; const site = button.dataset.site ? findSite(button.dataset.site) : null; const account = site && button.dataset.account ? findAccount(site,button.dataset.account) : null;
     if (action === 'dialog-close' || action === 'backdrop' && event.target === button) { closeDialog(); return; }
     if (action === 'close-results') { model.resultsHtml=''; render(); return; }
@@ -475,6 +631,12 @@
     if (action === 'add-account') { renderAccountForm(site,null); return; }
     if (action === 'edit-account') { renderAccountForm(site,account); return; }
     if (action === 'authorize-account') { authorizeAccount(site,account); return; }
+    if (action === 'capture-login') {
+      const form = $('#account-form') || $('#auth-form');
+      if (form && !confirm('打开独立登录态导入弹窗将放弃当前表单未保存的内容，继续？')) return;
+      if (form?.querySelector('button[type="submit"]')?.disabled) return message('正在保存，请等待结果');
+      renderLoginDialog(site,account); return;
+    }
     if (action === 'paste-auth') {
       const saved = await window.aicode.clipboard.read();
       const text = (typeof saved === 'string' ? saved : saved?.text || '').trim();
