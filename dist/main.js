@@ -8,7 +8,7 @@ let relay;
 let strategy = 'order';
 
 const PLUGIN_VERSION = '1.3.0';
-const BUILD_TIME = '2026-12-14T15:17:03.040Z';
+const BUILD_TIME = '2026-12-14T15:39:56.451Z';
 const SOURCE_HASH = 'cdcccbb790677f1d2cca6bb8fc6ff2b342338d3ddadd0bb1681119efc34864b6';
 const DATA_FILE = 'data://gateway.json';
 const GATEWAY_PORT = process.env.CHECKIN_GATEWAY_TEST_PORT === '0' ? 0 : 18947;
