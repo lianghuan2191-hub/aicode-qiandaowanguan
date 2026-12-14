@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="/__aicode/theme.css">
+<link rel="stylesheet" href="./assets/app.css">
+<script src="/__aicode/aicode.js"></script>
+<title>签到网关</title>
+<style>
+:root{color-scheme:light dark;--accent:#097967;--good:#29916b;--warn:#bd811e;--danger:#d05e65;--panel:var(--aicode-surface,rgba(128,128,128,.065));--line:var(--aicode-border,rgba(128,128,128,.21));--fg:var(--aicode-fg,inherit);--muted:color-mix(in srgb,var(--fg) 63%,transparent)}
+*{box-sizing:border-box}body{margin:0;background:var(--aicode-bg,transparent);color:var(--fg);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer}.page{max-width:1040px;margin:auto;padding:16px 15px calc(42px + env(safe-area-inset-bottom))}.hero{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:13px}.brand{display:flex;align-items:center;gap:11px}.logo{width:40px;height:40px;border-radius:13px;background:linear-gradient(145deg,#8472fc,#43b7a2);display:grid;place-items:center;color:#fff;font-size:21px;box-shadow:0 7px 22px #7865ee35}.brand h1{font-size:20px;letter-spacing:-.35px;margin:0}.sub{font-size:11.5px;color:var(--muted)}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:0 0 14px}.stat,.panel,.site{background:var(--panel);border:1px solid var(--line);border-radius:14px}.stat{padding:10px 12px}.stat span{display:block;color:var(--muted);font-size:11px}.stat strong{display:block;margin-top:2px;font-size:19px;font-weight:670;letter-spacing:-.35px}.nav{display:flex;gap:5px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:auto;margin:0 0 13px}.tab{border:0;background:transparent;padding:7px 12px;border-radius:9px;white-space:nowrap;color:var(--muted);font-size:12px}.tab.active{color:var(--fg);background:color-mix(in srgb,var(--accent) 18%,transparent);font-weight:650}.section-title{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:13px 1px 9px}.section-title h2,.panel h2{font-size:14px;margin:0}.empty{border:1px dashed var(--line);border-radius:14px;padding:23px 15px;text-align:center;color:var(--muted);font-size:12px}.site-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:10px}.site{padding:12px}.site-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.site-name{font-weight:660;font-size:14px;word-break:break-word}.site-url{font:11px/1.4 ui-monospace,monospace;color:var(--muted);overflow-wrap:anywhere;margin-top:2px}.badge{display:inline-flex;align-items:center;gap:4px;border-radius:99px;border:1px solid var(--line);font-size:10px;padding:2px 7px;color:var(--muted);white-space:nowrap}.badge.good{color:var(--good);border-color:color-mix(in srgb,var(--good) 40%,var(--line))}.badge.warn{color:var(--warn)}.badge.fail{color:var(--danger)}.accounts{margin-top:9px;border-top:1px solid var(--line)}.account{padding:9px 0 7px;border-bottom:1px solid var(--line)}.account:last-child{border-bottom:0}.account-head{display:flex;justify-content:space-between;gap:8px;align-items:center}.account-name{font-size:12px;font-weight:620}.account-meta{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:4px;color:var(--muted);font-size:10.5px}.actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:6px 10px;min-height:32px;border-radius:9px;border:1px solid var(--line);background:transparent;font-size:11.5px;transition:background .14s,border-color .14s}.btn:hover{background:var(--panel)}.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}.btn.soft{background:color-mix(in srgb,var(--accent) 10%,transparent);border-color:color-mix(in srgb,var(--accent) 25%,var(--line))}.btn.danger{color:var(--danger)}.btn.icon{width:31px;min-width:31px;padding:4px}.btn.small{min-height:27px;padding:4px 8px;font-size:10.5px}.panel{padding:13px;margin:0 0 10px}.panel p{margin:5px 0;color:var(--muted);font-size:11.5px}.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}.field{min-width:0}.field label{display:block;font-size:11px;color:var(--muted);margin:0 0 4px}.field input,.field textarea,.field select,.control{width:100%;border:1px solid var(--line);border-radius:9px;background:var(--aicode-input-bg,transparent);padding:8px 9px;font-size:12px;outline:none}.field textarea{resize:vertical;min-height:96px}.field input:focus,.field textarea:focus,.field select:focus{border-color:var(--accent)}.hint{font-size:10.5px;color:var(--muted);margin-top:4px}.toggle-row{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid var(--line);padding:10px 0;font-size:12px}.toggle-row:first-of-type{border-top:0}.toggle-row input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}.form-end{display:flex;justify-content:flex-end;gap:7px;margin-top:10px}.hidden{display:none!important}.dialog-back{position:fixed;top:0;left:0;right:0;bottom:auto;height:var(--app-height,100%);z-index:99;background:#05081383;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}.dialog{width:min(100%,620px);max-height:100%;overflow:auto;padding:15px;border-radius:16px;border:1px solid var(--line);background:var(--aicode-bg,#1b1b20);box-shadow:0 22px 90px #0005;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}.dialog .form-end{position:sticky;bottom:0;margin:10px -15px -15px;padding:10px 15px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:color-mix(in srgb,var(--aicode-bg,#1b1b20) 92%,transparent);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}.dialog-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}.dialog-head h2{font-size:15px;margin:0}.ledger-item{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:11px}.ledger-item small{display:block;color:var(--muted);font-size:10px}.reward{color:var(--good);font-weight:700}.tip{padding:9px 10px;border-radius:9px;background:color-mix(in srgb,var(--accent) 10%,transparent);font-size:11px;color:var(--muted);margin-bottom:10px}.result-list{display:grid;gap:7px;margin-top:10px}.result{padding:9px 10px;border-radius:10px;border:1px solid var(--line);font-size:11px}.spinner{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite;vertical-align:-2px}@keyframes spin{to{transform:rotate(360deg)}}.footer{text-align:center;color:var(--muted);font-size:10px;margin-top:16px}.toast{position:fixed;bottom:calc(17px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,18px);opacity:0;pointer-events:none;z-index:120;max-width:calc(100% - 32px);padding:8px 13px;border-radius:10px;background:#191b25;color:#fff;font-size:11.5px;box-shadow:0 8px 25px #0003;transition:all .2s}.toast.show{transform:translate(-50%,0);opacity:1}
+@media(max-width:560px){.page{padding:12px 11px calc(92px + env(safe-area-inset-bottom))}.hero{align-items:flex-start}.brand h1{font-size:18px}.stats{gap:6px}.stat{padding:8px}.stat strong{font-size:16px}.tab{padding:7px 5px;font-size:11px}.site{padding:10px}.action{gap:5px}.nav{position:fixed;left:0;right:0;bottom:0;z-index:40;margin:0;padding:7px 9px calc(7px + env(safe-area-inset-bottom));border-radius:15px 15px 0 0;background:color-mix(in srgb,var(--aicode-bg,Canvas) 92%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 -5px 22px #0002}.dialog-back{align-items:flex-end;padding:0}.dialog{width:100%;max-height:100%;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom))}.dialog .form-end{margin:10px -16px calc(-16px - env(safe-area-inset-bottom));padding:10px 16px calc(10px + env(safe-area-inset-bottom))}}
+.form-end,.section-title{flex-wrap:wrap}.badge{white-space:normal;overflow-wrap:anywhere}.account-name,.stat strong,.result{overflow-wrap:anywhere}.btn:disabled{opacity:.5;cursor:default}.logo{box-shadow:none;background:none}.stat:first-child,.console{background:linear-gradient(120deg,#10393c,#10584d);color:#fff;border-color:transparent}.stat:first-child span,.console p,.console .hint{color:#a3e6d6}.console .btn{color:white;border-color:#ffffff44}.console .btn.primary{color:#073932;background:#66edc1}.console code{display:block;font-size:14px;margin:15px 0;overflow-wrap:anywhere}.console .section-title{margin-top:0}.console .actions{margin-top:14px}.nav .tab{flex:1;padding:8px 6px}.field+.field{margin-top:6px}.form-grid>.field{margin-top:0}.dialog{background:var(--aicode-bg,Canvas);color:var(--aicode-fg,CanvasText)}.stat strong{font-variant-numeric:tabular-nums}.field select option{background:Canvas;color:CanvasText}.btn{min-height:36px;font-size:12px}.btn.small{min-height:32px;font-size:11.5px}.btn.icon{width:36px}.hint,.panel p{font-size:12px}.nav{scrollbar-width:none}.account-head,.dialog-head{overflow-wrap:anywhere}.model-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:9px;margin-top:12px}.model-card{padding:11px}.model-card .account-meta{margin-top:3px}.request-list{display:grid}.request-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.request-row:last-child{border-bottom:0}.request-detail{min-width:0}.request-detail strong,.request-detail small{display:block;overflow-wrap:anywhere}.request-detail small{color:var(--muted);font-size:10.5px}.overview-stats{margin:0 0 10px}.model-filters{margin:10px 0}
+:root{color-scheme:light dark;--accent:#3f9167;--good:#37865e;--warn:#b98235;--danger:#c96665;--panel:rgba(255,255,255,.68);--line:rgba(76,133,99,.14);--fg:#253b30;--muted:#4b6253;--aicode-bg:#f3faf5;--aicode-input-bg:rgba(255,255,255,.78)}body{min-height:100vh;background:radial-gradient(ellipse at 8% 2%,rgba(188,230,200,.42),transparent 35%),radial-gradient(ellipse at 95% 28%,rgba(214,240,220,.58),transparent 32%),linear-gradient(150deg,#f7fbf7,#edf6ef 60%,#f8fbf8);color:#253b30}.page{max-width:1120px;padding-top:22px}.hero{margin-bottom:18px}.brand h1{color:#23392d;font-size:22px}.sub{color:#718477}.logo{background:linear-gradient(145deg,#d9f0df,#b8dfc3);border:1px solid rgba(87,145,105,.13);color:#34734d}.stats{gap:11px;margin-bottom:17px}.stat,.panel,.site{border-color:rgba(72,126,91,.13);background:rgba(255,255,255,.64);box-shadow:0 8px 24px rgba(50,91,63,.045)}.stat{padding:13px 15px;border-radius:17px;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}.stat strong{font-size:20px;color:#294433}.stat:first-child{background:rgba(255,255,255,.68);border-color:rgba(72,126,91,.13);color:inherit}.stat:first-child span{color:var(--muted)}.glass-nav{border-color:rgba(74,133,94,.16);background:rgba(255,255,255,.62);box-shadow:0 8px 22px rgba(50,91,63,.055);backdrop-filter:blur(18px) saturate(145%);-webkit-backdrop-filter:blur(18px) saturate(145%)}.tab{color:#758679}.tab.active{background:#e5f4e9;color:#286b49;box-shadow:inset 0 0 0 1px rgba(61,132,85,.09)}.section-title h2,.panel h2{color:#294433}.site{border-radius:17px}.btn{border-color:rgba(68,126,87,.18);background:rgba(255,255,255,.58);color:#365340;box-shadow:0 2px 6px rgba(51,93,65,.035)}.btn:hover{background:rgba(233,246,236,.92);border-color:rgba(68,126,87,.28)}.btn.primary{background:linear-gradient(135deg,#307950,#236446);border-color:#4f986c;color:white;box-shadow:0 5px 13px rgba(64,137,93,.18)}.btn.soft{background:#e7f4e9;border-color:#d6eadb;color:#34734d}.btn.danger{color:#bb5b5a}.field input,.field textarea,.field select,.control{background:rgba(255,255,255,.76);border-color:rgba(76,133,99,.16)}.field input:focus,.field textarea:focus,.field select:focus{border-color:#67a77b;box-shadow:0 0 0 3px rgba(103,167,123,.13)}.dialog-back{background:rgba(35,59,43,.24);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}.dialog{border-color:rgba(255,255,255,.74);background:rgba(250,253,250,.93);box-shadow:0 24px 80px rgba(39,75,49,.18);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px)}.dialog .form-end{background:rgba(248,252,249,.9);border-color:rgba(76,133,99,.14)}.console{background:linear-gradient(130deg,rgba(223,244,228,.96),rgba(239,249,240,.9));border-color:rgba(76,133,99,.16);color:#294433}.console p,.console .hint{color:#687f6e}.console .btn{color:#365340;border-color:rgba(68,126,87,.18)}.console .btn.primary{color:#fff;background:linear-gradient(135deg,#307950,#236446)}.console code{color:#34734d}.badge.good{color:#37865e;border-color:rgba(55,134,94,.24);background:rgba(224,244,229,.64)}.badge.warn{color:#a67833;background:rgba(250,241,219,.75)}.badge.fail{color:#bd5c5c;background:rgba(252,232,230,.8)}.result,.ledger-item{border-color:rgba(76,133,99,.13)}.footer{color:#839387}.toast{background:rgba(37,59,44,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}.status-dot{width:7px;height:7px;border-radius:50%;background:#65a87a;box-shadow:0 0 0 3px rgba(101,168,122,.12)}.glass-icon{width:36px;height:36px;border-radius:12px}.glass-nav .tab{transition:background .16s,color .16s,transform .16s}.glass-nav .tab:active{transform:scale(.97)}.request-row{border-color:rgba(76,133,99,.12)}.model-card{background:rgba(255,255,255,.72)}.tip{background:rgba(225,244,229,.75);color:#5e7564}
+@media(max-width:560px){.page{padding-top:13px}.hero{align-items:center}.brand h1{font-size:19px}.stats{gap:7px}.stat{padding:10px;border-radius:14px}.stat strong{font-size:16px}.glass-nav{background:rgba(248,252,249,.82);border-color:rgba(76,133,99,.17);box-shadow:0 -5px 24px rgba(44,79,54,.09)}}
+.sub,.tab,.footer,.console p,.console .hint,.tip{color:var(--muted)}.error-panel{border-color:rgba(201,78,97,.3);background:rgba(255,241,242,.78)}.checkin-progress{border-color:rgba(63,145,103,.3);background:rgba(229,244,233,.82)}.progress-track{height:8px;overflow:hidden;border-radius:99px;background:rgba(63,145,103,.15)}.progress-fill{height:100%;border-radius:inherit;background:linear-gradient(90deg,#3f9167,#76bf8b);transition:width .25s ease}.action-error{overflow-wrap:anywhere}
+.badge.good{color:#256443}.badge.warn{color:#785017}.badge.fail,.btn.danger{color:#963d40}
+.model-card{overflow-wrap:anywhere}.model-filters select{text-overflow:ellipsis}.site-name,.account-name,.section-title>* ,.ledger-item>div,.request-detail,.stat strong{min-width:0;overflow-wrap:anywhere}.account-head>.account-name{flex:1}.ledger-item>span{flex:none}.site-head>div{min-width:0}
+@media(max-width:560px){
+  .nav .tab{min-height:44px;padding-inline:3px}.toast{bottom:calc(72px + env(safe-area-inset-bottom))}
+  .site-list>.site>.actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .model-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.model-filters>.field:first-child{grid-column:1/-1}
+}
+@media(max-width:380px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.hero>.row{flex-shrink:0}.nav{gap:2px}.site-list>.site>.actions{grid-template-columns:repeat(2,minmax(0,1fr))}.site-list>.site>.actions .btn{min-width:0;padding-inline:5px}}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--accent:#74c69d;--good:#78d3a1;--warn:#e4b35e;--danger:#f18b88;--panel:rgba(21,35,27,.82);--line:rgba(151,204,166,.2);--fg:#edf7ef;--muted:#b0c4b4;--aicode-bg:#111a14;--aicode-input-bg:rgba(23,36,27,.9)}body{background:radial-gradient(ellipse at 8% 2%,rgba(41,81,55,.42),transparent 35%),linear-gradient(150deg,#101a14,#17251b 60%,#111b15);color:var(--fg)}.stat,.panel,.site{background:rgba(20,34,26,.84);border-color:var(--line);box-shadow:0 8px 24px rgba(0,0,0,.16)}.field input,.field textarea,.field select,.control{background:var(--aicode-input-bg);border-color:var(--line);color:var(--fg)}.dialog{background:rgba(18,29,22,.96);color:var(--fg);border-color:var(--line)}.dialog .form-end{background:rgba(18,29,22,.94);border-color:var(--line)}.nav{background:rgba(20,34,26,.86);border-color:var(--line)}.tab.active{background:rgba(116,198,157,.18);color:#b9f0cb}.checkin-progress{background:rgba(42,86,57,.45)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
+.auth-box{padding:12px;border:1px solid var(--line);border-radius:13px;background:#eff8f1;margin:10px 0}.auth-box .hint{margin:6px 0;overflow-wrap:anywhere}.auth-box .actions{margin:8px 0 12px}.auth-box+.field{margin-top:12px}.auth-box strong{font-size:13px}.action-error{font-size:12px;color:#963d40;overflow-wrap:anywhere;margin-top:7px}.auth-box [role=alert]:empty{display:none}#browser-approval{z-index:150;position:fixed;inset:0;background:#0a211c66;display:grid;place-items:center;padding:16px}#browser-approval[hidden]{display:none !important}#browser-approval .panel{background:#f9fffb;width:min(100%,410px);max-height:100%;overflow:auto}#browser-target{overflow-wrap:anywhere}.account .actions>.btn{flex-grow:1}.account .account-name{font-size:13px}
+</style>
+</head>
+<body>
+<div class="page">
+  <div id="react-root"></div>
+  <main id="view"></main>
+  <div class="footer">签到网关 v1.3.0 · 构建 2026-12-14T15:17:03.040Z · 仅对你自行配置且有权访问的站点发起请求 · 挑战验证请在站点人工完成</div>
+</div>
+<div id="dialog-root"></div>
+<div id="browser-approval" hidden><section class="panel" role="dialog" aria-modal="true" aria-label="允许打开网页"><h2>在 AiCode 内置浏览器新建标签页</h2><p id="browser-target"></p><p>请在站点页面自行登录或签到。插件只打开网页，不读取浏览器登录信息。</p><div class="form-end"><button id="browser-deny" type="button" class="btn">取消</button><button id="browser-allow" type="button" class="btn primary">仅允许这次</button></div></section></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="./assets/app.js"></script>
+<script>
+'use strict';
+(function () {
+  const $ = selector => document.querySelector(selector);
+  const model = { state: null, tab: 'sites', busy: new Set(), exportText: '', loadError: '', checkinProgress: null, progressTimer: null };
+  let toastTimer;
+  function esc(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char])); }
+  function money(value) { if (value == null) return '—'; const number = Number(value); return Number.isFinite(number) ? '$' + number.toFixed(2) : '—'; }
+  function call(handler, args) { return window.aicode.invoke(handler, args || {}); }
+  function message(text) { const node = $('#toast'); node.textContent = text; node.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => node.classList.remove('show'), 2600); }
+  function isToday(account) { return account.checkedDate === model.state.today; }
+  async function load() {
+    try {
+      model.state = await call('ui.state');
+      model.checkinProgress = model.state.checkinProgress || null;
+      model.loadError = '';
+      render();
+      return true;
+    } catch (error) {
+      model.state = null;
+      model.loadError = error.message || '未知读取错误';
+      render();
+      message('读取数据失败：' + model.loadError);
+      return false;
+    }
+  }
+  function renderStats() {
+    const t = model.state?.totals || { sites: 0, accounts: 0, checked: 0, balance: 0, rewardsToday: 0 };
+    const accounts = model.state.sites.filter(s => s.enabled).flatMap(s => s.accounts.filter(a => a.enabled));
+    const eligible = accounts.filter(a => a.credentialSaved);
+    const balances = accounts.map(a => a.lastBalance).filter(Number.isFinite);
+    return [['今日已签', `${eligible.filter(isToday).length}/${eligible.length}`], ['站点 / 账号', `${t.sites} / ${t.accounts}`], ['已知余额', money(balances.length ? balances.reduce((a,b)=>a+b,0) : null)], ['今日进账', money(t.rewardsToday)]]
+      .map(([label, value]) => `<div class="stat glass-stat"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
+  }
+  function render() {
+    if (!model.state) {
+      window.checkinApp.mount($('#react-root'),{stats:'<div class="stat glass-stat"><span>状态</span><strong>读取失败</strong></div>',tab:model.tab});
+      $('#view').innerHTML = `<section class="panel error-panel" role="alert"><h2>暂时无法读取签到数据</h2><p>${esc(model.loadError || '插件状态不可用。')}</p><div class="actions"><button class="btn primary" data-action="reload">重新读取</button><button class="btn" data-action="diagnostics">诊断</button></div><p class="hint">要恢复数据，请粘贴之前导出的备份。恢复会替换全部站点与账本；凭据只会在加密备份内恢复。</p><div class="field"><label for="recovery-data">备份 JSON</label><textarea id="recovery-data" spellcheck="false" placeholder="粘贴 checkin-gateway-backup JSON"></textarea></div><div class="field"><label for="recovery-pass">备份加密口令（不含凭据备份可留空）</label><input id="recovery-pass" type="password" autocomplete="new-password"></div><div class="form-end"><button class="btn danger" data-action="recover-backup">验证并恢复备份</button></div></section>`;
+      return;
+    }
+    const stats = renderStats();
+    window.checkinApp.mount($('#react-root'),{stats,tab:model.tab});
+    if (model.tab === 'sites') renderSites();
+    else if (model.tab === 'gateway') renderGateway();
+    else if (model.tab === 'ledger') renderLedger();
+    else if (model.tab === 'models') renderModels();
+    else renderSettings();
+  }
+  function renderCheckinProgress() {
+    const progress = model.checkinProgress || model.state?.checkinProgress;
+    if (!progress || !progress.total) return '';
+    const percent = Math.min(100, Math.round((progress.completed / progress.total) * 100));
+    return `<section class="panel checkin-progress" aria-live="polite"><div class="section-title"><h2>批量签到进行中</h2><button class="btn danger small" data-action="stop-checkin">停止</button></div><p>${esc(progress.currentSite || '准备中')} / ${esc(progress.currentAccount || '准备中')} · ${progress.completed}/${progress.total} · ${percent}%</p><div class="progress-track"><div class="progress-fill" style="width:${percent}%"></div></div></section>`;
+  }
+  function renderSites() {
+    const sites = model.state.sites || [];
+    $('#view').innerHTML = `<div class="section-title"><h2>我的站点</h2><div class="row">${sites.length ? '<button class="btn small" data-action="refresh-all">刷新余额</button><button class="btn primary small" data-action="run-now">全部签到</button>':''}<button class="btn small" data-action="add-site">＋ 添加站点</button></div></div>` +
+      renderCheckinProgress() + renderResults() + (sites.length ? `<div class="site-list">${sites.map(site => siteCard(site)).join('')}</div>` : `<div class="panel"><div class="empty">还没有添加站点。添加你自己有权管理的 New API / 兼容中转站，然后创建独立账号。</div></div>`);
+  }
+  function siteCard(site) {
+    const accounts = site.accounts || [];
+    const stateTag = site.enabled ? `<span class="badge good">已启用</span>` : `<span class="badge">已停用</span>`;
+    return `<article class="site"><div class="site-head"><div style="min-width:0"><div class="row"><span class="site-name">${esc(site.name)}</span>${stateTag}<span class="badge">${esc(site.family)}</span></div><div class="site-url">${esc(site.baseUrl)}</div></div><button class="btn icon" data-action="edit-site" data-site="${esc(site.id)}" aria-label="编辑站点">⋯</button></div>`+
+      `<div class="actions"><button class="btn primary small" data-action="checkin-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>一键签到</button><button class="btn small" data-action="refresh-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>刷新余额</button><button class="btn small" data-action="models-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>拉取模型</button><button class="btn small" data-action="probe-site" data-site="${esc(site.id)}" ${site.enabled===false?'disabled':''}>只读检测</button><button class="btn small" data-action="external-login" data-site="${esc(site.id)}">外部登录</button><button class="btn small" data-action="open-site" data-site="${esc(site.id)}">内置浏览器</button><button class="btn small danger" data-action="delete-site" data-site="${esc(site.id)}">删除</button></div>`+
+      `<div class="section-title" style="margin-top:12px"><h2>账号 · ${accounts.length}</h2><button class="btn small soft" data-action="add-account" data-site="${esc(site.id)}">＋ 添加账号</button></div>`+
+      (accounts.length ? `<div class="accounts">${accounts.map(account => accountCard(site, account)).join('')}</div>` : `<div class="hint">请添加账号。签到授权与模型密钥分开保存。</div>`) + `</article>`;
+  }
+  function accountCard(site, account) {
+    const checked = isToday(account);
+    const disabled = site.enabled === false || account.enabled === false;
+    const needsAuth = !account.credentialSaved || /HTTP 401|重新授权|Invalid token/i.test(account.lastError);
+    const badges = [
+      checked ? '<span class="badge good">今日已签</span>' : '<span class="badge warn">待签到</span>',
+      needsAuth ? '<span class="badge fail">需要签到授权</span>' : '<span class="badge good">已授权</span>',
+      account.routed ? '<span class="badge good">网关上游</span>' : '',
+      account.enabled ? '' : '<span class="badge">已停用</span>'
+    ].join('');
+    const balance = account.lastBalance == null ? '余额待刷新' : (account.lastError ? '缓存余额 ' : '余额 ') + money(account.lastBalance);
+    const income = '累计进账 ' + money(account.totalIncome);
+    const uncertain = account.lastError?.includes('未能确认今日签到状态');
+    const auth = site.family === 'sub2api' || needsAuth ? `<button class="btn ${needsAuth?'primary':'soft'} small" data-action="authorize-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}">${account.credentialSaved?'更新签到授权':'授权签到'}</button>` : '';
+    return `<div class="account"><div class="account-head"><span class="account-name">${esc(account.name)}</span><button class="btn icon" data-action="edit-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" aria-label="编辑账号">⋯</button></div><div class="account-meta">${badges}<span>${esc(balance)}</span><span>${esc(income)}</span>${account.models?.length ? `<span>${account.models.length} 个模型</span>` : ''}</div>${account.lastError ? `<div class="action-error">${esc(account.lastError)}</div>` : ''}<div class="actions">${auth}<button class="btn ${needsAuth?'':'primary'} small" data-action="checkin-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${!account.credentialSaved || disabled?'disabled':''}>${uncertain ? '确认后重试' : checked ? '核对已签' : '签到'}</button><button class="btn small" data-action="refresh-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${disabled?'disabled':''}>刷新</button><button class="btn small" data-action="models-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}" ${disabled?'disabled':''}>模型</button></div></div>`;
+  }
+  function renderResults() { return model.resultsHtml ? `<section class="panel" aria-live="polite"><div class="section-title"><h2>操作结果</h2><button class="btn small" data-action="close-results">收起</button></div><div class="result-list">${model.resultsHtml}</div></section>` : ''; }
+  function resultMarkup(item) { const good = item.status === 'success' || item.status === 'already' || item.status === 'ok'; const type = good ? 'good' : 'fail'; const reward = item.reward > 0 ? ` · 进账 ${money(item.reward)}` : ''; const label = item.status === 'success' ? '签到成功' : item.status === 'already' ? '今日已签到' : item.status === 'unknown' ? '待确认' : item.status === 'ok' ? '已完成' : '未完成'; return `<div class="result"><span class="badge ${type}">${esc(label)}</span> ${esc(item.site || '')}${item.account ? ` / ${esc(item.account)}` : ''}${reward}<div class="hint">${esc(item.message || (item.models ? `${item.models.length} 个模型` : `余额 ${money(item.balance)}`))}</div></div>`; }
+  function renderLedger() {
+    const entries = model.state.ledger || [];
+    const total = entries.reduce((sum, item) => sum + (Number(item.reward) || 0), 0);
+    $('#view').innerHTML = `<section class="panel"><div class="section-title"><h2>签到收益流水</h2><button class="btn danger small" data-action="clear-ledger">清空流水</button></div><p>已记录 ${entries.length} 笔 · 累计奖励 ${money(total)}</p>${entries.length ? entries.slice(0, 500).map(entry => `<div class="ledger-item"><div><strong>${esc(entry.site)} · ${esc(entry.account)}</strong><small>${esc(entry.date)} ${entry.at ? new Date(entry.at).toLocaleTimeString() : ''}</small></div><span class="reward">+${money(entry.reward)}</span></div>`).join('') : `<div class="empty">签到成功且奖励金额可确认后，记录会出现在这里。</div>`}</section>`;
+  }
+  function renderModels() {
+    const rows = (model.state.sites || []).flatMap(site => (site.accounts || []).filter(account => account.models?.length).map(account => ({site, account})));
+    if (model.modelSite && !model.state.sites.some(site => site.id === model.modelSite)) model.modelSite = '';
+    const siteFilter = model.modelSite || '';
+    const accountKeys = new Set(rows.map(({site,account}) => `${site.id}:${account.id}`));
+    if (model.modelAccount && !accountKeys.has(model.modelAccount)) model.modelAccount = '';
+    const accountFilter = model.modelAccount || '';
+    const query = (model.modelQuery || '').trim().toLowerCase();
+    const filtered = rows.filter(({site,account}) => (!siteFilter || site.id === siteFilter) && (!accountFilter || `${site.id}:${account.id}` === accountFilter) && account.models.some(name => name.toLowerCase().includes(query)));
+    const siteOptions = model.state.sites.map(site => `<option value="${esc(site.id)}" ${site.id===siteFilter?'selected':''}>${esc(site.name)}</option>`).join('');
+    const accountOptions = rows.filter(({site}) => !siteFilter || site.id === siteFilter).map(({site,account}) => { const key=`${site.id}:${account.id}`; return `<option value="${esc(key)}" ${key===accountFilter?'selected':''}>${esc(site.name)} · ${esc(account.name)}</option>`; }).join('');
+    $('#view').innerHTML = `<section class="panel"><div class="section-title"><h2>模型实验室</h2><button class="btn primary" data-action="models-all">拉取模型目录</button></div><p>拉取目录仅读取模型名称；生成测试会向所选上游发送一次请求并可能消耗额度，确认后才会执行。</p><div class="form-grid model-filters"><div class="field"><label for="model-search">搜索模型</label><input id="model-search" type="search" value="${esc(model.modelQuery || '')}" placeholder="输入模型名称"></div><div class="field"><label for="model-site-filter">按站点筛选</label><select id="model-site-filter"><option value="">全部站点</option>${siteOptions}</select></div><div class="field"><label for="model-account-filter">按账号筛选</label><select id="model-account-filter"><option value="">全部账号</option>${accountOptions}</select></div></div>${filtered.length ? `<div class="model-list">${filtered.flatMap(({site,account}) => account.models.filter(name => name.toLowerCase().includes(query)).map(name => `<article class="site model-card"><div class="account-name">${esc(name)}</div><div class="account-meta">${esc(site.name)} · ${esc(account.name)}</div><div class="actions"><button class="btn small" data-action="models-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}">刷新目录</button><button class="btn primary small" data-action="test-model" data-site="${esc(site.id)}" data-account="${esc(account.id)}" data-model="${esc(name)}">测试模型</button></div></article>`)).join('')}</div>` : `<div class="empty">${rows.length ? '没有匹配的模型。' : '还没有模型缓存。请为账号配置独立模型 API Key，再拉取模型目录。'}</div>`}</section>${renderResults()}`;
+    $('#model-search').oninput = event => { const start=event.target.selectionStart,end=event.target.selectionEnd; model.modelQuery=event.target.value; renderModels(); const input=$('#model-search'); input.focus(); input.setSelectionRange(start,end); };
+    $('#model-site-filter').onchange = event => { model.modelSite=event.target.value; model.modelAccount=''; renderModels(); };
+    $('#model-account-filter').onchange = event => { model.modelAccount=event.target.value; renderModels(); };
+  }
+  function renderGateway() {
+    const {settings:s, gateway:g, sites} = model.state;
+    const routes = sites.filter(site => site.enabled && (!s.defaultSiteId || site.id === s.defaultSiteId)).flatMap(site => site.accounts.filter(a => a.enabled && a.routed && a.modelKeySaved && a.models.length).map(a => ({site,a})));
+    const count = new Set(routes.flatMap(({a}) => a.models)).size;
+    const defaultSiteOptions = sites.map(site => {
+      const accounts = site.enabled ? site.accounts.filter(account => account.enabled && account.routed && account.modelKeySaved && account.models.length) : [];
+      const models = new Set(accounts.flatMap(account => account.models)).size;
+      const availability = !site.enabled ? '已停用' : `${accounts.length} 个账号 · ${models} 个模型`;
+      return `<option value="${esc(site.id)}" ${s.defaultSiteId===site.id?'selected':''} ${!site.enabled && s.defaultSiteId!==site.id?'disabled':''}>${esc(site.name)} · ${availability}</option>`;
+    }).join('');
+    const routingScope = s.defaultSiteId ? sites.find(site => site.id === s.defaultSiteId)?.name || '已选供应商' : '全部启用供应商';
+    const routingWarning = routes.length ? '' : '<p class="hint"><span class="badge warn">当前没有可路由账号</span> 检查所选供应商、账号启用状态、独立模型 Key 和已缓存模型。</p>';
+    $('#view').innerHTML = `<section class="panel console"><div class="section-title"><h2>运行总览 · 网关${g.running ? '运行中' : '已停止'}</h2><button class="btn primary" data-action="gw-${g.running?'stop':'start'}">${g.running?'停止':'启动网关'}</button></div>
+      <code>${esc(g.baseUrl || `http://127.0.0.1:${s.port}/v1`)}</code>
+      <p>${routes.length} 个上游 · ${count} 个模型 · ${g.active} 个进行中</p><p>请求 ${g.requests} · 成功 ${Math.max(0,g.requests-g.failed-g.active)} · 失败 ${g.failed}</p>
+      <p>生成响应耗时 · 最近 ${g.lastModelMs == null?'—':g.lastModelMs+' ms'} · 平均 ${g.averageMs == null?'—':g.averageMs+' ms'}</p>
+      <p>本次运行用量 ${g.usage?.totalTokens?.toLocaleString('zh-CN') ?? '—'} Token · 成功生成 ${g.modelCount || 0} 次，其中 ${g.usage?.reported || 0} 次上报用量</p>
+      <div class="actions"><button class="btn small" data-action="gw-url">复制地址</button><button class="btn small" data-action="gw-copy" ${g.running?'':'disabled'}>复制网关密钥</button><button class="btn small" data-action="gw-reset" ${g.running?'disabled':''}>重置密钥</button></div></section>
+      <section class="panel route-panel"><div class="section-title"><div><h2>路由设置</h2><p>当前范围：${esc(routingScope)} · ${routes.length} 个可路由账号 · ${count} 个模型</p></div><span class="badge ${routes.length?'good':'warn'}">${routes.length?'路由就绪':'需要配置上游'}</span></div>
+        <div class="form-grid"><div class="field"><label for="default-site">默认使用供应商（站点）</label><select id="default-site"><option value="">全部启用供应商</option>${defaultSiteOptions}</select><div class="hint">只显示站点名称和可路由账号/模型数量。选择单个站点后，不会切到其他站点。</div></div><div class="field"><label for="strategy">同供应商同名模型的账号分配</label><select id="strategy">${[['order','按账号顺序'],['round','账号轮询'],['latency','延迟最低账号']].map(([v,t])=>`<option value="${v}" ${s.strategy===v?'selected':''}>${t}</option>`).join('')}</select><div class="hint">该策略只在所选供应商内的账号之间生效。</div></div></div>
+        ${routingWarning}<div class="hint">网关端口固定为 ${s.port}，与自动注册的 AiCode Provider 地址一致。</div><label class="toggle-row">随 AiCode 启动网关<input id="gateway-auto" type="checkbox" ${s.autoStart?'checked':''}></label><button class="btn primary" data-action="gw-save">保存网关设置</button></section>
+      <section class="panel"><div class="section-title"><h2>最近请求</h2><span class="hint">最多保留 30 条 · 不记录密钥和请求正文</span></div>${g.recent?.length ? `<div class="request-list">${g.recent.map(item => `<div class="request-row"><span class="badge ${item.ok?'good':'fail'}">${item.ok?'成功':'失败'} · ${item.status}</span><div class="request-detail"><strong>${esc(item.method)} ${esc(item.path)}${item.model?` · ${esc(item.model)}`:''}</strong><small>${new Date(item.at).toLocaleString()} · ${item.ms} ms${item.tokens == null?'':` · ${item.tokens} Token`}</small></div></div>`).join('')}</div>` : `<div class="empty">网关请求记录会显示在这里。</div>`}</section>
+      <section class="panel"><h2>上游账号</h2><p>编辑账号，填入独立模型 API Key，勾选加入网关后拉取模型。调用会消耗对应站点额度。</p>
+      ${routes.map(({site,a})=>`<div class="section-title"><span>${esc(site.name)} / ${esc(a.name)}<div class="hint">${a.models.length} 个模型 · ${a.generationLatencyMs == null ? (a.catalogLatencyMs == null ? '待更新' : '目录 '+a.catalogLatencyMs+' ms') : '生成 '+a.generationLatencyMs+' ms'}</div></span><button class="btn small" data-action="models-account" data-site="${esc(site.id)}" data-account="${esc(a.id)}">拉取模型</button></div>`).join('')}
+      <div class="actions"><button class="btn" data-tab="sites">管理站点与账号</button></div></section>
+      <section class="panel"><h2>接入 AiCode</h2><p>插件启用后会自动注册「签到网关」Provider。启动网关时写入本机密钥并同步模型目录，无需手工新建供应商。支持 Chat Completions、Responses 和流式输出，只转回所选上游，失败不跨站重试。</p></section>
+      <section class="panel"><h2>Codex 专用中转</h2><p>星驰、OpenMinds 等站点只接受 Codex / WorkBuddy 客户端；网关会自动切换 Responses 并补充客户端请求头，无需手工改协议。若仍失败，可在供应商「选项」开启「Response API (新版)」，并添加 <b>originator: codex_cli_rs</b> 与 <b>User-Agent: codex_cli_rs/0.169.0</b>。图像模型（gpt-image-*）不能用对话测试。</p></section>`;
+  }
+  function renderSettings() {
+    const settings = model.state.settings || {};
+    const diagnostics = model.state.diagnostics || {};
+    $('#view').innerHTML = `<section class="panel"><h2>本地定时签到</h2><p>只在 AiCode 和插件运行时仍处于活动状态时执行，不承诺应用进程停止后由 Android 唤醒。失败任务会在冷却后重试，执行结果会保存在状态中。</p><div class="toggle-row"><div><label for="auto-checkin"><strong>每天自动签到</strong></label><div class="hint">默认关闭；如需开启，请确认站点允许定时请求。</div></div><input type="checkbox" id="auto-checkin" ${settings.autoCheckin ? 'checked' : ''}></div><div class="form-grid"><div class="field"><label for="daily-time">每日执行时间（本地设备时间）</label><input id="daily-time" type="time" value="${esc(settings.dailyTime || '08:00')}"></div><div class="field"><label for="notifications">签到结果提醒</label><label style="display:flex;align-items:center;gap:7px;color:var(--fg);margin-top:7px"><input id="notifications" type="checkbox" ${settings.notification ? 'checked' : ''}> 签到后发送 AiCode 通知</label></div></div><div class="form-end"><button class="btn primary" data-action="save-settings">保存定时设置</button><button class="btn" data-action="run-now">立即执行批量签到</button></div></section>` +
+    `<section class="panel"><h2>数据备份与恢复</h2><p>默认备份仅含配置、余额缓存和账本，不含登录凭据。若包含 API Key / Cookie，必须用口令加密后再导出。</p><div class="field"><label for="backup-pass">备份加密口令（至少 8 个字符；只用于本次操作）</label><input id="backup-pass" type="password" autocomplete="new-password" placeholder="包含敏感凭据时必填"></div><div class="toggle-row"><label for="include-credentials">在加密备份内包含已保存的敏感凭据</label><input id="include-credentials" type="checkbox"></div><div class="form-end"><button class="btn" data-action="export">生成备份</button><button class="btn" data-action="import">粘贴并恢复备份</button></div><div class="field" style="margin-top:10px"><label for="backup-data">备份文本</label><textarea id="backup-data" spellcheck="false" placeholder="在此处生成或粘贴 JSON 备份"></textarea></div><div class="form-end"><button class="btn" data-action="copy-backup">复制备份</button><button class="btn" data-action="save-backup">保存到插件数据目录</button></div><div class="hint" id="backup-path"></div></section>`+
+    `<section class="panel"><h2>WebDAV 加密备份</h2><p>先保存 WebDAV 配置，再使用上方口令和凭据选项。上传会将最新配置整体加密，文件上限 480 KiB；下载只填入备份文本，需点击上方恢复按钮才会替换本地数据。</p>${field('HTTPS 文件地址','dav-url','','url','https://…/checkin.json')}
+      <div class="form-grid">${field('用户名','dav-user','')}${field('应用密码（加密保存）','dav-password','','password','','autocomplete="off"')}</div><div class="actions"><button class="btn" data-action="dav-save">保存连接</button><button class="btn" data-action="dav-test">测试连接</button><button class="btn danger" data-action="dav-clear">忘记连接</button></div><div class="hint" id="dav-status"></div><div class="actions"><button class="btn" data-action="upload">加密上传</button><button class="btn" data-action="download">下载并校验</button></div></section>`+
+    `<section class="panel"><h2>运行边界</h2><p>只使用你自行配置且有权访问的站点官方接口；自定义接口限制为同源，不会尝试绕过验证码或站点风控。</p><p>内置浏览器和插件账号授权相互独立。浏览器中可手动登录、验证和签到；插件同步前请在账号卡片更新签到授权。</p></section>` +
+    `<section class="panel"><h2>诊断信息</h2><p>版本 ${esc(diagnostics.pluginVersion || '—')} · 构建 ${esc(diagnostics.buildTime || '—')}</p><p class="hint">源码指纹：${esc(diagnostics.sourceHash || '—')} · 数据状态：${diagnostics.stateReadable === false ? '不可读取' : '可读取'}</p><div class="form-end"><button class="btn small" data-action="diagnostics">刷新诊断</button></div></section>` + renderResults();
+    const status = $('#dav-status');
+    call('ui.davStatus').then(value => {
+      if (!status.isConnected) return;
+      if (value.configured) {
+        $('#field-dav-user').value = value.user;
+        $('#field-dav-url').value = value.url;
+      }
+      status.textContent = value.configured ? '当前文件：' + value.url : '尚未保存连接';
+    }).catch(e => { status.textContent = e.message; });
+  }
+  function field(label, name, value, type = 'text', placeholder = '', required = '') { return `<div class="field"><label for="field-${esc(name)}">${esc(label)}</label><input id="field-${esc(name)}" name="${esc(name)}" type="${esc(type)}" value="${esc(value || '')}" placeholder="${esc(placeholder)}" ${required}></div>`; }
+  function renderSiteForm(site) {
+    const edit = Boolean(site);
+    const current = site || { name: '', baseUrl: 'https://', family: 'auto', loginUrl: '', profilePath: '', checkinStatusPath: '', checkinPath: '', checkinMethod: 'POST', modelsBase: '', enabled: true };
+    showDialog(`${edit ? '编辑' : '添加'}站点`, `<form id="site-form"><div class="form-grid">${field('站点显示名称','name',current.name,'text','我的中转站','required')}${field('站点基础地址','baseUrl',current.baseUrl,'url','https://relay.example.com','required')}<div class="field"><label for="field-family">站点类型</label><select id="field-family" name="family"><option value="auto" ${current.family==='auto'?'selected':''}>自动 / New API</option><option value="newapi" ${current.family==='newapi'?'selected':''}>New API / One API</option><option value="veloera" ${current.family==='veloera'?'selected':''}>Veloera</option><option value="one-api" ${current.family==='one-api'?'selected':''}>One API</option><option value="sub2api" ${current.family==='sub2api'?'selected':''}>Sub2API</option><option value="custom" ${current.family==='custom'?'selected':''}>自定义同源接口</option></select></div>${field('外部登录页面（可选）','loginUrl',current.loginUrl,'url','默认打开站点首页')}${field('用户资料接口路径（可选）','profilePath',current.profilePath,'text','默认 /api/user/self')}${field('签到状态接口路径（可选）','checkinStatusPath',current.checkinStatusPath,'text','默认按站点类型检测')}${field('模型接口基址（可选）','modelsBase',current.modelsBase,'url','默认采用站点 /v1')}<div class="field"><label for="field-enabled">站点状态</label><select id="field-enabled" name="enabled"><option value="true" ${current.enabled!==false?'selected':''}>启用</option><option value="false" ${current.enabled===false?'selected':''}>停用</option></select></div>${field('自定义签到路径（可选）','checkinPath',current.checkinPath,'text','默认按站点类型检测')}${field('自定义签到 HTTP 方法','checkinMethod',current.checkinMethod || 'POST','text','POST')}<div class="field"><label for="field-checkinBody">自定义 JSON 请求体（可选）</label><input id="field-checkinBody" name="checkinBody" type="text" value="${esc(current.checkinBody ? JSON.stringify(current.checkinBody) : '')}" placeholder="例如 {}"></div></div><div class="hint">站点基础地址用于 API 请求；登录页、用户资料和签到状态接口均限制在同一域名。浏览器登录不会自动授权插件。Sub2API 默认按站点选择签到接口，通常不需要手填路径。</div><div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button><button class="btn primary" type="submit">保存站点</button></div></form>`);
+    $('#site-form').onsubmit = async event => {
+      event.preventDefault(); const form = new FormData(event.currentTarget); const payload = Object.fromEntries(form.entries());
+      payload.checkinMethod = payload.checkinMethod.toUpperCase(); payload.enabled = payload.enabled !== 'false';
+      if (payload.checkinBody) { try { payload.checkinBody = JSON.parse(payload.checkinBody); } catch { message('自定义请求体不是有效 JSON'); return; } } else payload.checkinBody = null;
+      if (edit) payload.id = site.id;
+      try { const result = await call('ui.saveSite',{site:payload}); closeDialog(); await load(); message('站点已保存'); }
+      catch (error) { message('保存失败：' + error.message); }
+    };
+  }
+  function authorizationFields(site, account, required) {
+    const sub = site.family === 'sub2api';
+    return `<section class="auth-box"><strong>签到与余额授权</strong>
+      <div class="hint">${esc(site.baseUrl)} · ${esc(account.name || '新账号')}</div>
+      <div class="hint">插件与浏览器分别登录。${sub?'请使用站点签发的面板访问令牌，保存时会核对账号并读取余额和签到状态。':'请使用站点支持的账号授权方式。'}不要填写密码或模型 API Key。</div>
+      <div class="actions"><button type="button" class="btn small soft" data-action="open-site" data-site="${esc(site.id)}">内置浏览器打开</button><button type="button" class="btn small" data-action="external-login" data-site="${esc(site.id)}">系统浏览器打开</button></div>
+      ${sub ? '<input type="hidden" name="authType" value="bearer">' : `<div class="field"><label for="field-authType">授权方式</label><select id="field-authType" name="authType"><option value="bearer" ${account.authType!=='cookie'?'selected':''}>面板访问令牌</option><option value="cookie" ${account.authType==='cookie'?'selected':''}>登录 Cookie（仅适用支持的站点）</option></select></div>`}
+      <div class="form-grid">${sub ? '' : field('用户 ID（可选）','userId',account.userId,'text','仅站点需要时填写')}</div>
+      ${field(required ? '签到凭据' : account.credentialSaved ? '替换签到凭据（留空保留）' : '签到凭据（仅用网关可留空）','credential','','password',sub?'粘贴访问令牌或 access_token/refresh_token JSON，不要填写 sk- Key':'仅保存在 AiCode 加密库',`autocomplete="new-password" ${required?'required':''}`)}
+      ${sub ? '<div class="actions"><button type="button" class="btn small" data-action="paste-auth">从剪贴板粘贴面板令牌</button></div><div class="hint">请使用站点官方流程签发的本人面板访问令牌；如需刷新令牌，请按站点官方格式提供。不要从浏览器存储、开发者工具或网络请求中提取凭据，也不要把令牌发到聊天中。不要粘贴账号密码或模型 API Key。</div>' : ''}
+      <div class="hint">只在此设备上填写。若站点未提供授权方式，可在网页手动签到。</div><div id="auth-error" class="action-error" role="alert"></div></section>`;
+  }
+  function authorizeAccount(site, account) {
+    showDialog('更新签到授权', `<form id="auth-form">${authorizationFields(site,account,true)}<div class="hint">保留模型密钥和路由设置。本次不领取奖励。</div>
+      <div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button><button type="submit" class="btn primary">${site.family==='sub2api'?'验证并保存':'保存授权'}</button></div></form>`);
+    $('#auth-form').onsubmit = async event => {
+      event.preventDefault();
+      const form = event.currentTarget, fields = new FormData(form);
+      const credential = String(fields.get('credential') || '').trim();
+      if (!credential) return message('请填写签到凭据');
+      await saveAccountForm(form,site,{...account,userId:fields.get('userId') ?? account.userId,authType:fields.get('authType')},{credential});
+    };
+  }
+  async function saveAccountForm(form, site, account, inputs) {
+    const button = form.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    const label = button.textContent, errorNode = form.querySelector('#auth-error') || form.querySelector('.action-error');
+    button.disabled = true; if(errorNode)errorNode.textContent = '';
+    const verifying = site.family === 'sub2api' && inputs.credential.trim();
+    button.textContent = verifying ? '验证中…' : '保存中…';
+    try {
+      const result = await call('ui.saveAccount',{siteId:site.id,account,...inputs});
+      form.reset(); if (form.isConnected) closeDialog();
+      model.state = result.state; model.resultsHtml = ''; render();
+      message(verifying ? result.account.lastError ? '账号已验证，请查看签到提示' : '授权已验证并加密保存' : '账号已保存');
+    } catch (error) {
+      if(errorNode){errorNode.textContent = '未保存。' + error.message;errorNode.scrollIntoView?.({block:'nearest'});}
+      else message('未保存。' + error.message);
+    } finally { button.disabled = false; button.textContent = label; }
+  }
+  function renderAccountForm(site, account) {
+    const edit = Boolean(account);
+    const current = account || { id: '', name: '', userId: '', authType: 'bearer', enabled: true };
+    showDialog(`${edit ? '编辑' : '添加'}账号 · ${site.name}`, `<form id="account-form">${field('账号昵称','name',current.name,'text','例如：主账号','required')}${authorizationFields(site,current,false)}
+      ${field(current.modelKeySaved?'替换模型 API Key（留空保留）':'模型 API Key（拉取模型和网关必填）','modelKey','','password','仅用于模型目录和转发','autocomplete="new-password"')}
+      <label class="toggle-row">加入本机网关<input name="routed" type="checkbox" ${current.routed?'checked':''}></label>
+      ${current.modelKeySaved?'<label class="toggle-row">清除模型密钥及模型缓存<input name="clearModelKey" type="checkbox"></label>':''}
+      <div class="field" style="margin-top:8px"><label for="field-accountEnabled">账号状态</label><select id="field-accountEnabled" name="enabled"><option value="true" ${current.enabled!==false?'selected':''}>启用</option><option value="false" ${current.enabled===false?'selected':''}>停用</option></select></div><div class="hint">账号凭据单独加密存储；不会放入配置 JSON、日志、运行结果或未加密备份。</div><div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button>${edit && current.credentialSaved ? '<button type="button" class="btn danger" data-action="delete-credential">清除凭据</button>':''}${edit ? '<button type="button" class="btn danger" data-action="delete-account">删除账号</button>' : ''}<button class="btn primary" type="submit">保存账号</button></div></form>`);
+    $('#account-form').onsubmit = async event => {
+      event.preventDefault(); const formElement = event.currentTarget; const form = new FormData(formElement);
+      await saveAccountForm(formElement,site,{...current,name:form.get('name'),userId:form.get('userId') ?? current.userId,authType:form.get('authType'),enabled:form.get('enabled') !== 'false',routed:form.has('routed') && !form.has('clearModelKey')},
+        {credential:String(form.get('credential') || ''),modelKey:form.get('modelKey'),clearModelKey:form.has('clearModelKey')});
+    };
+    const remove = $('[data-action="delete-credential"]'); if (remove) remove.onclick = async () => { if (!confirm('清除此账号的已保存凭据？')) return; try { await call('ui.deleteCredential',{siteId:site.id,accountId:account.id}); closeDialog(); await load(); message('凭据已清除'); } catch (error) { message('清除失败：' + error.message); } };
+    const removeAccount = $('[data-action="delete-account"]'); if (removeAccount) removeAccount.onclick = async () => { if (!confirm(`删除账号「${current.name}」、凭据和该账号收益流水？`)) return; try { await call('ui.deleteAccount',{siteId:site.id,accountId:account.id}); closeDialog(); await load(); message('账号已删除'); } catch (error) { message('删除失败：' + error.message); } };
+  }
+  function fitDialogViewport() {
+    const heights = [window.innerHeight, window.visualViewport?.height].filter(value => Number.isFinite(value) && value > 0);
+    if (heights.length) document.documentElement.style.setProperty('--app-height', Math.round(Math.min(...heights)) + 'px');
+  }
+  function showDialog(title, content) {
+    fitDialogViewport();
+    $('#dialog-root').innerHTML = `<div class="dialog-back" data-action="backdrop"><section class="dialog" role="dialog" aria-modal="true"><div class="dialog-head"><h2>${esc(title)}</h2><button class="btn icon" type="button" data-action="dialog-close" aria-label="关闭">×</button></div>${content}</section></div>`;
+  }
+  function closeDialog() { $('#dialog-root').innerHTML = ''; }
+  function findSite(id) { return model.state.sites.find(site => site.id === id); }
+  function findAccount(site, id) { return site.accounts.find(account => account.id === id); }
+  function startProgressPolling() {
+    clearInterval(model.progressTimer);
+    model.progressTimer = setInterval(async () => {
+      try {
+        model.checkinProgress = await call('ui.checkinProgress');
+        if (model.state && model.tab === 'sites') renderSites();
+      } catch (_) {}
+    }, 800);
+  }
+  function stopProgressPolling() {
+    clearInterval(model.progressTimer);
+    model.progressTimer = null;
+    model.checkinProgress = null;
+  }
+  async function perform(action, params, label) {
+    const key = action + ':' + (params.siteId || 'all') + ':' + (params.accountId || '');
+    if (model.busy.has(key)) return;
+    model.busy.add(key);
+    if (action === 'ui.checkin') startProgressPolling();
+    render(); message(`正在${label}…`);
+    try {
+      const result = await call(action, params);
+      if (result.results) {
+        model.resultsHtml = result.results.length ? result.results.map(resultMarkup).join('') : '<div class="result">没有可操作的账号，请先添加账号并保存凭据。</div>';
+      } else if (result.readOnly) {
+        const pass = result.profile.accessible && result.checkin.getSupported;
+        model.resultsHtml = resultMarkup({status:pass?'ok':'unknown', site:result.site, account:result.account,
+          message:`${result.message} · 资料响应 ${result.profile.elapsedMs} ms`});
+      }
+      if (action === 'ui.models') model.tab = 'models';
+      await load();
+      const failed = result.results?.filter(r=>['error','unknown'].includes(r.status)).length;
+      if (result.readOnly) message(result.message);
+      else if (!result.results?.length) message('没有可操作的账号');
+      else if (failed) message(`${label}有 ${failed} 个账号未完成，请查看操作结果`);
+      else if (action === 'ui.checkin') message(`签到成功 ${result.summary.success} 个，已签 ${result.summary.already} 个`);
+      else message(`${label}完成`);
+    } catch (error) { message(`${label}失败：${error.message}`); }
+    finally {
+      if (action === 'ui.checkin') stopProgressPolling();
+      model.busy.delete(key);
+      if (model.state && model.tab === 'sites') render();
+    }
+  }
+  async function manage(action, site, account) {
+    const siteId = site && site.id; const accountId = account && account.id;
+    if (action === 'checkin' && account && isToday(account)) return perform('ui.refresh',{siteId, accountId},'核对状态');
+    const operations = { checkin: ['ui.checkin','签到',{skipDone:true,retry:0}], refresh: ['ui.refresh','刷新余额',{}], models: ['ui.models','拉取模型',{}], probe: ['ui.probe','只读检测',{}] };
+    const op = operations[action]; if (!op) return;
+    const args = {...op[2], ...(siteId ? {siteId}:{}), ...(accountId ? {accountId}:{})};
+    if (action === 'models') { model.modelSite = siteId || model.modelSite; model.modelAccount = accountId ? `${siteId}:${accountId}` : ''; }
+    if (action === 'checkin' && account?.lastError?.includes('未能确认今日签到状态')) {
+      if (!confirm('站点没有提供可识别的签到状态，无法确认今天是否已签。继续请求可能重复领取，确认继续吗？')) return;
+      args.skipDone = false;
+    } else if (action === 'checkin' && !confirm(`将对 ${account ? `${site.name} / ${account.name}` : site ? site.name+' 的所有启用账号' : '所有启用站点与账号'} 发送真实签到请求。继续？`)) return;
+    await perform(op[0],args,op[1]);
+  }
+  async function exportBackup() {
+    const includeCredentials = $('#include-credentials').checked; const passphrase = $('#backup-pass').value;
+    if (includeCredentials && !confirm('导出的加密备份包含 API Key / Cookie。请确保只把文件交给可信对象。继续？')) return;
+    try { model.exportText = await call('ui.export',{includeCredentials,passphrase}); $('#backup-data').value = model.exportText; message('备份已生成'); }
+    catch (error) { message('导出失败：' + error.message); }
+  }
+  async function importBackup() {
+    const content = $('#backup-data').value.trim();
+    if (!content) { message('请先将备份 JSON 粘贴到文本框'); return; }
+    if (!confirm('恢复将替换全部站点、凭据和账本；不含凭据的备份将清除原凭据。定时、网关自启和账号路由将关闭。请确认备份来源可信且已留存当前数据。继续？')) return;
+    try { model.state = await call('ui.import',{text:content,passphrase:$('#backup-pass').value}); render(); message('备份已恢复'); }
+    catch (error) { message('恢复失败：' + error.message); }
+  }
+  async function exportToFile() {
+    const text = $('#backup-data').value.trim(); if (!text) { message('请先生成备份'); return; }
+    const name = `checkin-gateway-${new Date().toISOString().slice(0,10)}.json`;
+    try { await window.aicode.fs.mkdir('data://exports'); await window.aicode.fs.write(`data://exports/${name}`,text); $('#backup-path').textContent = `已保存：data://exports/${name}`; message('备份已保存到插件数据目录'); }
+    catch (error) { message('文件保存失败：' + error.message); }
+  }
+  let browserBusy = false;
+  async function openInAiCode(site) {
+    const tools = window.aicode.tools;
+    if (!tools?.list || !tools.execute || !tools.pending || !tools.resolve) return message('当前宿主不支持此入口，请使用外部登录');
+    if (browserBusy) return message('正在打开网页，请稍候');
+    browserBusy = true;
+    const panel = $('#browser-approval');
+    const sessionId = 'plugin:local.checkin-gateway:open-' + Date.now();
+    let poll, finished = false, shown = false;
+    try {
+      const {url} = await call('ui.openSite',{siteId:site.id});
+      if (new URL(url).origin !== new URL(site.baseUrl).origin) throw new Error('站点已更改，请刷新后重试');
+      const listed = await tools.list({includeSchema:true});
+      const browser = listed?.tools?.find(tool=>tool.type==='builtin' && /browser/i.test(tool.name) &&
+        tool.inputSchema?.properties?.action?.enum?.includes('newTab'));
+      if (!browser) throw new Error('当前没有可用的内置浏览器工具');
+      const checkApproval = async () => {
+        const pending = await tools.pending(sessionId).catch(()=>null);
+        const approval = pending?.approval;
+        if (finished || shown) return;
+        if (!approval || approval.sessionId !== sessionId || !browser.name) {
+          poll = setTimeout(checkApproval,600); return;
+        }
+        shown = true;
+        $('#browser-target').textContent = url;
+        panel.hidden = false;
+        const decide = async choice => {
+          if (panel.hidden) return;
+          panel.hidden = true;
+          try { await tools.resolve(approval.id, choice); }
+          catch { message('本次授权已失效，请重新打开网页'); }
+        };
+        $('#browser-allow').onclick = () => decide('once');
+        $('#browser-deny').onclick = () => decide('reject');
+      };
+      poll = setTimeout(checkApproval,350);
+      const result = await tools.execute(browser.name,{action:'newTab',url},{sessionId,timeoutMs:45000});
+      if (result?.status === 'success') message('已在 AiCode 内置浏览器打开网页，请在那里继续登录或验证');
+      else if (result?.code === 'TOOL_USER_REJECTED') message('已取消打开网页');
+      else message('未能打开内置浏览器，请检查授权或使用外部登录');
+    } catch { message('打开网页失败，请刷新站点或使用外部登录'); }
+    finally {
+      finished = true; clearTimeout(poll); browserBusy = false; panel.hidden = true;
+      $('#browser-target').textContent = ''; $('#browser-allow').onclick = $('#browser-deny').onclick = null;
+    }
+  }
+  async function onClick(event) {
+    const tab = event.target.closest('[data-tab]');
+    if (tab) { model.tab = tab.dataset.tab; model.resultsHtml = ''; render(); return; }
+    const button = event.target.closest('[data-action]'); if (!button) return;
+    const action = button.dataset.action; const site = button.dataset.site ? findSite(button.dataset.site) : null; const account = site && button.dataset.account ? findAccount(site,button.dataset.account) : null;
+    if (action === 'dialog-close' || action === 'backdrop' && event.target === button) { closeDialog(); return; }
+    if (action === 'close-results') { model.resultsHtml=''; render(); return; }
+    if (action === 'diagnostics') {
+      try {
+        const d = await call('ui.diagnostics');
+        model.resultsHtml = `<div class="result"><strong>${d.stateReadable ? '数据可读取' : '数据读取失败'}</strong><div class="hint">版本 ${esc(d.pluginVersion)} · 构建 ${esc(d.buildTime)} · 源码 ${esc(d.sourceHash)}${d.error ? ' · '+esc(d.error) : ''}</div></div>`;
+        if (model.state) render(); else $('#view').innerHTML += `<section class="panel"><h2>诊断结果</h2>${model.resultsHtml}</section>`;
+      } catch (error) { message('诊断失败：' + error.message); }
+      return;
+    }
+    if (action === 'recover-backup') {
+      const content = $('#recovery-data')?.value.trim();
+      if (!content) return message('请先粘贴备份 JSON');
+      if (!confirm('恢复会替换现有站点和账本。原状态无法读取时，旧加密密钥不会自动删除。继续吗？')) return;
+      try { model.state = await call('ui.recover',{text:content,passphrase:$('#recovery-pass')?.value || ''}); model.loadError=''; render(); message('备份已恢复'); }
+      catch (error) { model.loadError = error.message; render(); message('恢复失败：' + error.message); }
+      return;
+    }
+    if (action === 'reload') { await load(); message('数据已刷新'); return; }
+    if (action === 'refresh-all') return perform('ui.refresh',{},'刷新余额');
+    if (action === 'stop-checkin') {
+      try { await call('ui.stopCheckin'); message('已请求停止签到，当前请求结束后生效'); }
+      catch (error) { message('停止失败：' + error.message); }
+      return;
+    }
+    if (action === 'pocket') {
+      try { await aicode.overlay.create({surface:'pocket',visibilityPolicy:'always'}); }
+      catch (e) { message('请检查插件浮层授权和系统悬浮窗权限：' + e.message); }
+      return;
+    }
+    if (action === 'gw-url') { await aicode.clipboard.write(model.state.gateway.baseUrl || `http://127.0.0.1:${model.state.settings.port}/v1`); message('已复制网关地址'); return; }
+    if (action.startsWith('gw-')) {
+      const op = action.slice(3);
+      if (op === 'reset' && !confirm('旧网关密钥会立即失效，继续重置？')) return;
+      if (op === 'stop' && model.state.gateway.active && !confirm('停止会中断正在转发的请求，继续？')) return;
+      button.disabled = true;
+      try {
+        const saved = await call('ui.gateway',{action:op,strategy:$('#strategy')?.value,defaultSiteId:$('#default-site')?.value,autoStart:$('#gateway-auto')?.checked});
+        if (op === 'copy' && saved.copied) { message('已复制网关密钥，请妥善保管'); return; }
+        if (op !== 'copy') await load();
+        message(({start:'网关已启动',stop:'网关已停止',reset:'已生成新密钥',copy:'已复制网关密钥，请妥善保管',save:'网关设置已保存'})[op]);
+      } finally {button.disabled=false;}
+      return;
+    }
+    if (action.startsWith('dav-') || action === 'upload' || action === 'download') {
+      const url = $('#field-dav-url').value.trim(), user = $('#field-dav-user').value.trim(), password = $('#field-dav-password').value;
+      if (action === 'dav-clear') {
+        if (confirm('忘记本机保存的 WebDAV 连接？不会删除远端文件。')) { await call('ui.davClear'); renderSettings(); }
+        return;
+      }
+      if (action === 'dav-save') {
+        const value = await call('ui.davSave',{url,user,password});
+        $('#field-dav-password').value=''; $('#field-dav-url').value=value.url;
+        $('#dav-status').textContent='当前文件：'+value.url;
+        return message('连接已保存');
+      }
+      const saved = await call('ui.davStatus');
+      if (!saved.configured || url !== saved.url || user !== saved.user || password) return message('请先保存 WebDAV 连接');
+      if (action === 'dav-test') { await call('ui.davTest'); return message('远端文件可访问'); }
+      const args = {passphrase:$('#backup-pass').value,includeCredentials:$('#include-credentials').checked};
+      if (args.passphrase.length < 8) return message('请在上方设置至少 8 位备份口令');
+      if (action==='upload' && !confirm(`加密上传当前配置${args.includeCredentials?'和账号凭据':''}，并覆盖远端同名文件？`)) return;
+      button.disabled = true;
+      try {
+        const value = await call('ui.'+action,args);
+        if (action==='download' && $('#backup-data')) $('#backup-data').value=value;
+        message(action==='upload'?'加密备份已上传':'校验成功，尚未恢复');
+      } finally { button.disabled=false; if ($('#field-dav-password')) $('#field-dav-password').value=''; }
+      return;
+    }
+    if (action === 'add-site') { renderSiteForm(null); return; }
+    if (action === 'edit-site') { renderSiteForm(site); return; }
+    if (action === 'add-account') { renderAccountForm(site,null); return; }
+    if (action === 'edit-account') { renderAccountForm(site,account); return; }
+    if (action === 'authorize-account') { authorizeAccount(site,account); return; }
+    if (action === 'paste-auth') {
+      const saved = await window.aicode.clipboard.read();
+      const text = (typeof saved === 'string' ? saved : saved?.text || '').trim();
+      if (!text) return message('剪贴板没有可用令牌');
+      $('#field-credential').value = text;
+      message('已粘贴到本地表单，点击验证并保存');
+      return;
+    }
+    if (action === 'delete-site') { if (!confirm(`删除站点「${site.name}」、账号凭据和站点流水？`)) return; try { model.state = await call('ui.deleteSite',{siteId:site.id}); render(); message('站点已删除'); } catch (error) { message(error.message); } return; }
+    if (action === 'external-login') { const {url}=await call('ui.openLogin',{siteId:site.id}); await window.aicode.ui.openUrl(url); return; }
+    if (action === 'open-site') return openInAiCode(site);
+    if (action === 'checkin-site') return manage('checkin',site,null);
+    if (action === 'checkin-account') return manage('checkin',site,account);
+    if (action === 'refresh-site') return manage('refresh',site,null);
+    if (action === 'refresh-account') return manage('refresh',site,account);
+    if (action === 'models-site') return manage('models',site,null);
+    if (action === 'models-account') return manage('models',site,account);
+    if (action === 'probe-site') return manage('probe',site,null);
+    if (action === 'test-model') {
+      const name = button.dataset.model;
+      const target = `${site.name} / ${account.name} / ${name}`;
+      if (!confirm(`将向以下上游发送 1 次模型生成请求，可能消耗额度：\n${target}\n\n继续测试？`)) return;
+      button.disabled = true;
+      try {
+        const result = await call('ui.testModel',{siteId:site.id,accountId:account.id,model:name});
+        model.resultsHtml = resultMarkup({status:'ok',site:result.site,account:result.account,message:`${result.model} 测试成功 · ${result.requests} 次请求 · ${result.elapsedMs} ms`});
+        await load();
+        model.tab='models'; render(); message('模型测试完成');
+      } catch (error) { message('模型测试失败：'+error.message); }
+      finally { button.disabled=false; }
+      return;
+    }
+    if (action === 'models-all') return perform('ui.models',{},'拉取模型');
+    if (action === 'run-now') { if (model.busy.has('ui.checkin:all:')) return message('已有批量签到正在进行'); if (confirm('将对所有启用站点及账号执行真实签到请求，继续？')) await perform('ui.checkin',{skipDone:true,retry:1,notify:true},'批量签到'); return; }
+    if (action === 'save-settings') { try { model.state = await call('ui.setSettings',{settings:{autoCheckin:$('#auto-checkin').checked,dailyTime:$('#daily-time').value,notification:$('#notifications').checked}}); render(); message('定时设置已保存'); } catch (error) { message(error.message); } return; }
+    if (action === 'export') return exportBackup();
+    if (action === 'import') return importBackup();
+    if (action === 'copy-backup') { const text=$('#backup-data').value.trim(); if (!text) { message('请先生成备份'); return; } await window.aicode.clipboard.write(text); message('备份已复制到剪贴板'); return; }
+    if (action === 'save-backup') return exportToFile();
+    if (action === 'clear-ledger') { if (!confirm('清空所有签到收益流水？此操作不能撤销。')) return; model.state=await call('ui.clearLedger'); render(); message('收益流水已清空'); }
+  }
+  document.addEventListener('click', event => { onClick(event).catch(error => message(error.message)); });
+  function dismiss() {
+    if (!$('#browser-approval').hidden) { $('#browser-deny').click(); return true; }
+    if ($('#dialog-root').innerHTML) { closeDialog(); return true; }
+    return false;
+  }
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') dismiss(); });
+  window.addEventListener?.('resize', () => { if ($('#dialog-root').innerHTML) fitDialogViewport(); });
+  window.visualViewport?.addEventListener?.('resize', () => { if ($('#dialog-root').innerHTML) fitDialogViewport(); });
+  window.aicode.ui.onBack(dismiss).catch(() => message('返回键接管失败，请使用页面关闭按钮'));
+  load();
+}());
+</script>
+</body>
+</html>

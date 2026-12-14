@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "properties": {
+    "siteId": {"type": "string", "maxLength": 80},
+    "accountId": {"type": "string", "maxLength": 80}
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,863 @@
+'use strict';
+
+const http = require('node:http');
+const dns = require('node:dns');
+const { timingSafeEqual } = require('node:crypto');
+const { once } = require('node:events');
+const { isIPv4 } = require('node:net');
+
+dns.setDefaultResultOrder('ipv4first');
+
+const HOST = '127.0.0.1';
+const MAX_BYTES = 2 * 1024 * 1024;
+const INPUT_MS = 15000;
+const UPSTREAM_MS = 600000;
+const POST_PATHS = new Map([
+  ['/v1/chat/completions', '/chat/completions'],
+  ['/v1/responses', '/responses']
+]);
+const FORWARD_HEADER = /^(?:user-agent|originator|openai-beta|x-app|x-stainless-[a-z0-9-]+|x-codex-[a-z0-9-]+)$/;
+
+function validToken(value) {
+  return typeof value === 'string' && /^[\x21-\x7e]+$/.test(value);
+}
+
+function authorized(req, token) {
+  const fields = req.headersDistinct.authorization;
+  if (fields?.length !== 1 || !/^Bearer /i.test(fields[0])) return false;
+  const supplied = Buffer.from(fields[0].slice(7));
+  return supplied.length === token.length && timingSafeEqual(supplied, token);
+}
+
+function safeBase(base) {
+  if (typeof base !== 'string' || !/^https?:\/\/[^/]/i.test(base) || /[\s\\?#]/.test(base)) return;
+  let url;
+  try { url = new URL(base); } catch { return; }
+  if (url.username || url.password || !/\/v1\/?$/.test(url.pathname)) return;
+  if (url.protocol === 'http:') {
+    if (url.hostname === 'localhost') url.hostname = HOST;
+    const host = url.hostname;
+    if (host !== '[::1]' && !(isIPv4(host) && host.startsWith('127.'))) return;
+  }
+  return url.href.replace(/\/$/, '');
+}
+
+function modelIndex(routes, token) {
+  const index = new Map();
+  for (const item of routes) {
+    const base = safeBase(item?.base);
+    if (!base || !validToken(item.key) || token.equals(Buffer.from(item.key)) || !Array.isArray(item.models)) continue;
+    const ms = item.latencyMs;
+    const route = { base, key: item.key, siteId: item.siteId, accountId: item.accountId, latencyMs: Number.isFinite(ms) && ms >= 0 ? ms : Infinity };
+    for (const model of new Set(item.models)) {
+      if (typeof model !== 'string' || !model.trim()) continue;
+      if (!index.has(model)) index.set(model, []);
+      index.get(model).push(route);
+    }
+  }
+  return index;
+}
+
+function sendJson(res, status, value) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(value));
+}
+
+function fail(res, status, message) {
+  if (res.destroyed || res.writableEnded) return;
+  if (res.headersSent) return res.destroy();
+  res.setHeader('Connection', 'close');
+  if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
+  sendJson(res, status, { error: { type: 'relay_error', message } });
+}
+
+async function readInput(req) {
+  if (Number(req.headers['content-length']) > MAX_BYTES) return { tooLarge: true };
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length;
+    if (bytes > MAX_BYTES) return { tooLarge: true };
+    chunks.push(chunk);
+  }
+  try {
+    const body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes));
+    const value = JSON.parse(body);
+    return { body, value, model: value?.model, stream: value?.stream === true };
+  } catch {
+    return {};
+  }
+}
+
+function tokenCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function readUsage(usage) {
+  if (!usage) return null;
+  const inputTokens = tokenCount(usage.input_tokens) ?? tokenCount(usage.prompt_tokens);
+  const outputTokens = tokenCount(usage.output_tokens) ?? tokenCount(usage.completion_tokens);
+  const totalTokens = tokenCount(usage.total_tokens) ??
+    (inputTokens !== null && outputTokens !== null ? tokenCount(inputTokens + outputTokens) : null);
+  return totalTokens === null ? null : { totalTokens, inputTokens, outputTokens };
+}
+
+const FAILED_EVENTS = new Set(['error', 'response.error', 'response.failed', 'response.incomplete', 'response.cancelled', 'response.canceled']);
+const FAILED_STATES = new Set(['failed', 'error', 'incomplete', 'cancelled', 'canceled']);
+
+function observe(metrics, value) {
+  const response = value?.response;
+  if (value?.error || response?.error || FAILED_EVENTS.has(value?.type) ||
+      FAILED_STATES.has(value?.status) || FAILED_STATES.has(response?.status) ||
+      (Array.isArray(value?.choices) && value.choices.some(choice => FAILED_STATES.has(choice?.finish_reason)))) {
+    metrics.failed = true;
+  }
+  const usage = readUsage(response?.usage) ?? readUsage(value?.usage);
+  if (usage) metrics.usage = usage;
+}
+
+function forwardObserver(type, metrics) {
+  const decoder = new TextDecoder();
+  if (type === 'application/json') {
+    let size = 0, text = '';
+    return {
+      write(bytes) {
+        size += bytes.byteLength;
+        if (size <= MAX_BYTES) text += decoder.decode(bytes, { stream: true });
+        else text = '';
+      },
+      end() {
+        if (size > MAX_BYTES) return;
+        try { observe(metrics, JSON.parse(text + decoder.decode())); }
+        catch { metrics.failed = true; }
+      }
+    };
+  }
+
+  let pending = '', data = '', skip = false, afterCR = false;
+  let progress = false, completed = false;
+  function dispatch() {
+    const payload = data.trim();
+    if (payload === '[DONE]') { completed = true; return; }
+    if (!payload) return;
+    let value;
+    try { value = JSON.parse(payload); } catch { return; }
+    observe(metrics, value);
+    if (value?.type === 'response.completed' || value?.response?.status === 'completed') completed = true;
+    else if (typeof value?.type === 'string' && value.type.startsWith('response.')) progress = true;
+    if (Array.isArray(value?.choices) && value.choices.length) {
+      progress = true;
+      if (value.choices.some(choice => choice?.finish_reason)) completed = true;
+    }
+  }
+  function line() {
+    if (!pending) {
+      if (!skip) dispatch();
+      skip = false;
+      data = '';
+    } else if (pending.startsWith('event:')) {
+      const name = pending.slice(6).trim();
+      if (FAILED_EVENTS.has(name)) metrics.failed = true;
+      if (name === 'response.completed') completed = true;
+    } else if (!skip && pending.startsWith('data:')) {
+      data += pending.slice(5).replace(/^ /, '') + '\n';
+    }
+    pending = '';
+  }
+  function feed(text) {
+    let start = 0;
+    for (let i = 0; i <= text.length; i++) {
+      if (i < text.length && text[i] !== '\r' && text[i] !== '\n') continue;
+      if (i > start) {
+        afterCR = false;
+        if (data.length + pending.length + i - start > MAX_BYTES) {
+          skip = true;
+          pending = ' ';
+          data = '';
+        } else pending += text.slice(start, i);
+      }
+      if (i === text.length) break;
+      if (!afterCR || text[i] !== '\n') line();
+      afterCR = text[i] === '\r';
+      start = i + 1;
+    }
+  }
+  return {
+    write(bytes) {
+      for (let i = 0; i < bytes.length; i += 16384) {
+        feed(decoder.decode(bytes.subarray(i, i + 16384), { stream: true }));
+      }
+    },
+    end() {
+      feed(decoder.decode());
+      if (pending) line();
+      line();
+      if (progress && !completed) metrics.failed = true;
+    }
+  };
+}
+
+async function forward(res, upstream, signal, metrics) {
+  const type = upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (signal.aborted || upstream.redirected || !upstream.ok || !upstream.body ||
+      (type !== 'application/json' && type !== 'text/event-stream')) {
+    upstream.body?.cancel().catch(() => {});
+    if (signal.aborted) return;
+    const code = upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502;
+    return fail(res, code, 'Upstream request failed');
+  }
+  res.statusCode = upstream.status;
+  res.setHeader('Content-Type', `${type}; charset=utf-8`);
+  if (type === 'text/event-stream') res.flushHeaders();
+  const observer = forwardObserver(type, metrics);
+  const reader = upstream.body.getReader();
+  const cancel = () => reader.cancel().catch(() => {});
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return;
+      if (done) {
+        observer.end();
+        return res.end();
+      }
+      if (!res.write(value)) await once(res, 'drain', { signal });
+      observer.write(value);
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+}
+
+const CODEX_USER_AGENT = 'codex_cli_rs/0.169.0';
+const CODEX_ORIGINATOR = 'codex_cli_rs';
+const CODEX_HOST = /(?:^|\.)(?:xingchiapi\.com|apikey\.casa|apifuli\.com|openminds\.one)$/i;
+const FALLBACK_STATUS = new Set([400, 404, 405, 406, 415, 422]);
+const ENDPOINT_REFUSAL = /(?:endpoint|route|api path|request path|responses api|chat completions(?: api)?)[^.!?\n]{0,120}(?:not found|unknown|unsupported|not supported|does not exist|does not support|only supports?|method not allowed|not implemented)|(?:not found|unknown|unsupported|not supported|does not exist|does not support|only supports?|method not allowed|not implemented)[^.!?\n]{0,120}(?:endpoint|route|api path|request path|responses api|chat completions(?: api)?)|(?:cannot|can't) (?:post|put|patch|delete) (?:v1 )?(?:chat completions|responses)\b/i;
+const FORMAT_REFUSAL = /(?:unsupported (?:media type|content[- ]type|accept|parameter|field|request parameter|request field|request format|payload format|json|stream|format)|(?:unknown|unrecognized) (?:request )?(?:parameter|field)|invalid (?:request format|content[- ]type|json)|malformed json|(?:stream|streaming)(?: mode)? (?:is )?required|must (?:be )?stream(?:ing)?|only supports? (?:streaming|json)|only streaming requests?|expected (?:content[- ]type|request format)|(?:request )?format[^.!?\n]{0,80}(?:unsupported|not supported|invalid|required|expected)|content[- ]type[^.!?\n]{0,80}(?:required|must|expected)|accept header[^.!?\n]{0,80}(?:required|must|expected))/i;
+const MODEL_REFUSAL = /(?:model|deployment|engine)[^.!?\n]{0,40}(?:not found|unknown|unavailable|invalid|unsupported)|(?:not found|unknown|unavailable|invalid|unsupported)[^.!?\n]{0,40}(?:model|deployment|engine)/i;
+
+function upstreamType(upstream) {
+  return upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+}
+
+function codexHost(base) {
+  try { return CODEX_HOST.test(new URL(base).hostname); } catch { return false; }
+}
+
+function usable(upstream) {
+  const type = upstreamType(upstream);
+  return !upstream.redirected && upstream.ok && !!upstream.body && (type === 'application/json' || type === 'text/event-stream');
+}
+
+async function discard(upstream) {
+  try { await upstream.body?.cancel(); } catch { /* Body already consumed or unavailable. */ }
+}
+
+async function compatibilityRefusal(upstream) {
+  if (!FALLBACK_STATUS.has(upstream.status)) return false;
+  if ([405, 406, 415].includes(upstream.status)) return true;
+  const reader = upstream.body?.getReader();
+  if (!reader) return false;
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  let complete = false;
+  try {
+    while (size < 8192) {
+      const { done, value } = await reader.read();
+      if (done) { complete = true; break; }
+      const bytes = Buffer.from(value);
+      const part = bytes.subarray(0, 8192 - size);
+      text += decoder.decode(part, { stream: true });
+      size += part.length;
+      if (part.length < bytes.length) break;
+    }
+  } catch {
+    return false;
+  } finally {
+    if (!complete) {
+      try { await reader.cancel(); } catch { /* Body already errored or unavailable. */ }
+    }
+    reader.releaseLock();
+  }
+  text += decoder.decode();
+  try {
+    const value = JSON.parse(text);
+    const error = value?.error;
+    text = [typeof error === 'string' ? error : '', error?.code, error?.type, error?.message,
+      value?.code, value?.type, value?.message, value?.detail].filter(item => typeof item === 'string').join(' ');
+  } catch { /* Non-JSON error bodies are checked as text. */ }
+  text = text.replace(/[\/_-]+/g, ' ');
+  return !MODEL_REFUSAL.test(text) && (ENDPOINT_REFUSAL.test(text) || FORMAT_REFUSAL.test(text));
+}
+
+function textOf(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return content == null ? '' : String(content);
+  return content.map(part => typeof part === 'string' ? part : part?.text || '').join('');
+}
+
+function responseContent(content) {
+  if (!Array.isArray(content)) return content == null ? '' : String(content);
+  return content.map(part => {
+    if (typeof part === 'string') return { type: 'input_text', text: part };
+    if (part?.type === 'text') return { type: 'input_text', text: part.text || '' };
+    if (part?.type === 'image_url') {
+      const image = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+      return { type: 'input_image', image_url: image, ...(part.image_url?.detail ? { detail: part.image_url.detail } : {}) };
+    }
+    if (part?.type === 'input_text' || part?.type === 'input_image') return part;
+    return { type: 'input_text', text: textOf(part) };
+  });
+}
+
+function chatToResponses(value) {
+  if (!value || !Array.isArray(value.messages)) throw new Error('Invalid chat messages');
+  const input = [];
+  const instructions = [];
+  for (const message of value.messages) {
+    if (!message || typeof message !== 'object') continue;
+    if (message.role === 'system' || message.role === 'developer') instructions.push(textOf(message.content));
+    else if (message.role === 'user') input.push({ role: 'user', content: responseContent(message.content) });
+    else if (message.role === 'assistant') {
+      const text = textOf(message.content);
+      if (text) input.push({ role: 'assistant', content: text });
+      for (const call of message.tool_calls || []) {
+        input.push({ type: 'function_call', call_id: call.id || 'call_' + input.length, name: call.function?.name || '', arguments: call.function?.arguments || '{}' });
+      }
+    } else if (message.role === 'tool' || message.role === 'function') {
+      input.push({ type: 'function_call_output', call_id: message.tool_call_id || message.name || '', output: textOf(message.content) });
+    }
+  }
+  if (!input.length) input.push({ role: 'user', content: '' });
+  const out = { model: value.model, input, stream: true, store: false };
+  if (instructions.length) out.instructions = instructions.join('\n\n');
+  const max = value.max_completion_tokens ?? value.max_tokens;
+  if (max != null) out.max_output_tokens = max;
+  for (const key of ['temperature', 'top_p', 'parallel_tool_calls', 'metadata', 'user']) if (value[key] != null) out[key] = value[key];
+  if (value.reasoning_effort) out.reasoning = { effort: value.reasoning_effort };
+  if (value.response_format?.type === 'json_object') out.text = { format: { type: 'json_object' } };
+  else if (value.response_format?.type === 'json_schema') out.text = { format: { type: 'json_schema', ...value.response_format.json_schema } };
+  if (Array.isArray(value.tools)) out.tools = value.tools.map(tool => tool?.type === 'function' ? { type: 'function', ...tool.function } : tool);
+  if (value.tool_choice != null) out.tool_choice = value.tool_choice?.function ? { type: 'function', name: value.tool_choice.function.name } : value.tool_choice;
+  return out;
+}
+
+function outputText(response) {
+  if (typeof response?.output_text === 'string') return response.output_text;
+  const text = [];
+  for (const item of response?.output || []) {
+    if (item?.type !== 'message') continue;
+    for (const part of item.content || []) if (part?.type === 'output_text') text.push(part.text || '');
+  }
+  return text.join('');
+}
+
+function outputCalls(response) {
+  const calls = [];
+  for (const item of response?.output || []) {
+    if (item?.type === 'function_call') calls.push({ id: item.call_id || item.id, type: 'function', function: { name: item.name || '', arguments: item.arguments || '{}' } });
+  }
+  return calls;
+}
+
+async function consumeEvents(upstream, onEvent, metrics) {
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  let data = [];
+  const line = async raw => {
+    const value = raw.replace(/\r$/, '');
+    if (!value) {
+      if (!data.length) return;
+      const payload = data.join('\n');
+      data = [];
+      if (payload === '[DONE]') return;
+      let event;
+      try { event = JSON.parse(payload); } catch { throw new Error('Invalid upstream event'); }
+      observe(metrics, event);
+      await onEvent(event);
+    } else if (value.startsWith('event:') && FAILED_EVENTS.has(value.slice(6).trim())) {
+      metrics.failed = true;
+    } else if (value.startsWith('data:')) data.push(value.slice(5).replace(/^ /, ''));
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      if (pending.length > 4 * 1024 * 1024) throw new Error('Upstream event too large');
+      let index;
+      while ((index = pending.indexOf('\n')) >= 0) {
+        const value = pending.slice(0, index);
+        pending = pending.slice(index + 1);
+        await line(value);
+      }
+    }
+    pending += decoder.decode();
+    if (pending) await line(pending);
+    await line('');
+  } catch (error) {
+    reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function collectResponses(upstream, metrics) {
+  let completed = null;
+  let usage = null;
+  let streamed = '';
+  const calls = [];
+  const byId = new Map();
+  const onEvent = event => {
+    if (event.type === 'response.output_text.delta' && event.delta) streamed += event.delta;
+    else if (event.type === 'response.output_item.added' && event.item?.type === 'function_call') {
+      const call = { id: event.item.call_id || event.item.id, type: 'function', function: { name: event.item.name || '', arguments: '' } };
+      calls.push(call);
+      if (event.item.id) byId.set(event.item.id, call);
+      if (event.output_index != null) byId.set('output:' + event.output_index, call);
+    } else if (event.type === 'response.function_call_arguments.delta') {
+      const call = byId.get(event.item_id) || byId.get('output:' + event.output_index);
+      if (call) call.function.arguments += event.delta || '';
+    } else if (event.type === 'response.function_call_arguments.done') {
+      const call = byId.get(event.item_id) || byId.get('output:' + event.output_index);
+      if (call && event.arguments != null) call.function.arguments = event.arguments;
+    } else if (event.type === 'response.completed') {
+      completed = event.response;
+      usage = event.response?.usage || null;
+    } else if (event.type === 'response.failed' || event.type === 'error') {
+      throw new Error(event.response?.error?.message || event.error?.message || 'Upstream generation failed');
+    }
+  };
+  if (upstreamType(upstream) === 'application/json') {
+    const value = await upstream.json();
+    observe(metrics, value);
+    if (value?.error || value?.status === 'failed') throw new Error('Upstream generation failed');
+    completed = value;
+    usage = value?.usage || null;
+  } else {
+    await consumeEvents(upstream, onEvent, metrics);
+  }
+  if (!completed) throw new Error('Upstream ended before completion');
+  return { completed, usage, text: streamed || outputText(completed), calls: calls.length ? calls : outputCalls(completed) };
+}
+
+function chatCompletion(model, result) {
+  const message = { role: 'assistant', content: result.text || (result.calls.length ? null : '') };
+  if (result.calls.length) message.tool_calls = result.calls;
+  return {
+    id: result.completed?.id || 'chatcmpl-' + Date.now().toString(36),
+    object: 'chat.completion', created: Math.floor(Date.now() / 1000), model,
+    choices: [{ index: 0, message, finish_reason: result.calls.length ? 'tool_calls' : 'stop' }],
+    usage: {
+      prompt_tokens: result.usage?.input_tokens || 0,
+      completion_tokens: result.usage?.output_tokens || 0,
+      total_tokens: result.usage?.total_tokens || 0
+    }
+  };
+}
+
+
+function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl = globalThis.fetch, onModelResult = null }) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid relay port');
+  const cursors = new Map();
+  const active = new Set();
+  let server, token;
+  let requests = 0, failed = 0, lastMs = null;
+  let modelCount = 0, modelMs = 0, lastModelMs = null;
+  const emptyUsage = { reported: 0, totalTokens: null, inputTokens: null, outputTokens: null };
+  const usage = { ...emptyUsage };
+
+  function recordModel(ms, sample) {
+    modelCount++;
+    modelMs += ms;
+    lastModelMs = ms;
+    if (!sample) return;
+    for (const key of ['totalTokens', 'inputTokens', 'outputTokens']) {
+      const previous = usage.reported ? usage[key] : 0;
+      usage[key] = previous === null || sample[key] === null ? null : tokenCount(previous + sample[key]);
+    }
+    usage.reported++;
+  }
+
+  const recent = [];
+  let lifecycle = Promise.resolve();
+
+  function status() {
+    const address = server?.address();
+    return { running: !!address, baseUrl: address ? `http://${HOST}:${address.port}/v1` : '',
+      requests, failed, active: active.size, lastMs, modelCount, lastModelMs, averageMs: modelCount ? Math.round(modelMs / modelCount) : null,
+      usage: { ...usage }, recent: recent.map(item => ({ ...item })) };
+  }
+
+  function select(model, candidates) {
+    const mode = strategy();
+    if (mode === 'round') {
+      const pos = (cursors.get(model) || 0) % candidates.length;
+      cursors.set(model, pos + 1);
+      return candidates[pos];
+    }
+    if (mode === 'latency') {
+      const known = candidates.filter(candidate => Number.isFinite(candidate.latencyMs));
+      return known.length ? known.reduce((a, b) => b.latencyMs < a.latencyMs ? b : a) : candidates[0];
+    }
+    return candidates[0];
+  }
+
+  const preferredResponses = new Map();
+
+  function headersFor(req, route, accept, codex) {
+    const headers = { Authorization: `Bearer ${route.key}`, 'Content-Type': 'application/json', Accept: accept };
+    for (const [name, value] of Object.entries(req.headers)) {
+      if (FORWARD_HEADER.test(name) && typeof value === 'string' && value.length <= 512) headers[name] = value;
+    }
+    if (codex) {
+      headers['accept-encoding'] = 'identity';
+      const supplied = req.headers['user-agent'];
+      headers['user-agent'] = typeof supplied === 'string' && /codex|workbuddy|claude|opencode/i.test(supplied) ? supplied : CODEX_USER_AGENT;
+      if (!headers.originator) headers.originator = CODEX_ORIGINATOR;
+    }
+    return headers;
+  }
+
+  async function postUpstream(route, path, body, headers, signal) {
+    return fetchImpl(route.base + path, { method: 'POST', redirect: 'error', signal, body, headers });
+  }
+
+  function upstreamFailure(upstream) {
+    const error = new Error('Upstream request failed');
+    error.status = upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502;
+    return error;
+  }
+
+  async function streamChat(upstream, res, model, includeUsage, signal, metrics) {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.flushHeaders();
+    const id = 'chatcmpl-' + Date.now().toString(36);
+    const created = Math.floor(Date.now() / 1000);
+    let started = false;
+    let finished = false;
+    let text = '';
+    let nextCall = 0;
+    const callMap = new Map();
+    const write = async value => {
+      if (res.destroyed || res.writableEnded) throw new Error('Client disconnected');
+      if (!res.write(value)) await once(res, 'drain', { signal });
+    };
+    const frame = value => write('data: ' + JSON.stringify(value) + '\n\n');
+    const chunk = (delta, reason = null) => frame({
+      id, object: 'chat.completion.chunk', created, model,
+      choices: [{ index: 0, delta, finish_reason: reason }]
+    });
+    const start = async () => {
+      if (!started) { started = true; await chunk({ role: 'assistant' }); }
+    };
+    const finish = async response => {
+      if (finished) return;
+      finished = true;
+      if (!started) await start();
+      if (!text) {
+        text = outputText(response);
+        if (text) await chunk({ content: text });
+      }
+      await chunk({}, nextCall ? 'tool_calls' : 'stop');
+      const usage = response?.usage;
+      if (includeUsage && usage) await frame({
+        id, object: 'chat.completion.chunk', created, model, choices: [],
+        usage: { prompt_tokens: usage.input_tokens || 0, completion_tokens: usage.output_tokens || 0, total_tokens: usage.total_tokens || 0 }
+      });
+      await write('data: [DONE]\n\n');
+    };
+    const onEvent = async event => {
+      if (finished) return;
+      if (event.type === 'response.output_text.delta' && event.delta) {
+        await start();
+        text += event.delta;
+        await chunk({ content: event.delta });
+      } else if (event.type === 'response.output_item.added' && event.item?.type === 'function_call') {
+        await start();
+        const index = nextCall++;
+        const call = { id: event.item.call_id || event.item.id, index };
+        if (event.item.id) callMap.set(event.item.id, call);
+        if (event.output_index != null) callMap.set('output:' + event.output_index, call);
+        await chunk({ tool_calls: [{ index, id: call.id, type: 'function', function: { name: event.item.name || '', arguments: '' } }] });
+      } else if (event.type === 'response.function_call_arguments.delta') {
+        const call = callMap.get(event.item_id) || callMap.get('output:' + event.output_index);
+        if (call) await chunk({ tool_calls: [{ index: call.index, function: { arguments: event.delta || '' } }] });
+      } else if (event.type === 'response.completed') {
+        await finish(event.response);
+      } else if (event.type === 'response.failed' || event.type === 'error') {
+        throw new Error(event.response?.error?.message || event.error?.message || 'Upstream generation failed');
+      }
+    };
+    try {
+      if (upstreamType(upstream) === 'application/json') {
+        const value = await upstream.json();
+        observe(metrics, value);
+        if (value?.error || value?.status === 'failed') throw new Error('Upstream generation failed');
+        await finish(value);
+      } else {
+        await consumeEvents(upstream, onEvent, metrics);
+        if (!finished) throw new Error('Upstream ended before completion');
+      }
+      res.end();
+    } catch (error) {
+      metrics.failed = true;
+      if (res.destroyed || res.writableEnded) return;
+      try {
+        await frame({ error: { type: 'relay_error', message: 'Upstream request failed' } });
+        await write('data: [DONE]\n\n');
+      } catch { /* Client already disconnected. */ }
+      res.end();
+    }
+  }
+
+  async function codexChat(route, req, input, res, signal) {
+    const payload = chatToResponses(input.value);
+    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal);
+    if (!usable(upstream)) {
+      const error = upstreamFailure(upstream);
+      await discard(upstream);
+      throw error;
+    }
+    if (input.stream) return streamChat(upstream, res, payload.model, input.value?.stream_options?.include_usage === true, signal, input.metrics);
+    const result = await collectResponses(upstream, input.metrics);
+    sendJson(res, 200, chatCompletion(payload.model, result));
+  }
+
+  async function codexResponses(route, req, input, res, signal) {
+    if (!input.value || typeof input.value !== 'object' || Array.isArray(input.value)) {
+      const error = new Error('Invalid request');
+      error.status = 400;
+      throw error;
+    }
+    const payload = { ...input.value, stream: true, store: false };
+    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal);
+    if (!usable(upstream)) {
+      const error = upstreamFailure(upstream);
+      await discard(upstream);
+      throw error;
+    }
+    if (input.stream) return forward(res, upstream, signal, input.metrics);
+    const result = await collectResponses(upstream, input.metrics);
+    sendJson(res, 200, result.completed);
+  }
+
+  function rememberResponses(base) {
+    preferredResponses.set(base, true);
+    if (preferredResponses.size > 200) preferredResponses.delete(preferredResponses.keys().next().value);
+  }
+
+  async function handleChat(route, req, input, res, signal) {
+    if (codexHost(route.base) || preferredResponses.has(route.base)) {
+      try {
+        await codexChat(route, req, input, res, signal);
+        rememberResponses(route.base);
+        return;
+      } catch (error) {
+        preferredResponses.delete(route.base);
+        if (signal.aborted) throw error;
+        return fail(res, Number(error.status) >= 400 && Number(error.status) <= 599 ? Number(error.status) : 502, 'Upstream request failed');
+      }
+    }
+    let upstream;
+    try {
+      upstream = await postUpstream(route, '/chat/completions', input.body,
+        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return fail(res, 502, 'Upstream request failed');
+    }
+    if (usable(upstream)) {
+      preferredResponses.delete(route.base);
+      return forward(res, upstream, signal, input.metrics);
+    }
+    const status = upstream.status;
+    const fallback = await compatibilityRefusal(upstream);
+    await discard(upstream);
+    if (fallback) {
+      try {
+        await codexChat(route, req, input, res, signal);
+        rememberResponses(route.base);
+        return;
+      } catch (fallbackError) {
+        const fallbackStatus = Number(fallbackError.status);
+        return fail(res, fallbackStatus >= 400 && fallbackStatus <= 599 ? fallbackStatus : 502, 'Upstream request failed');
+      }
+    }
+    return fail(res, status >= 400 && status <= 599 ? status : 502, 'Upstream request failed');
+  }
+
+  async function handleResponses(route, req, input, res, signal) {
+    if (codexHost(route.base) || preferredResponses.has(route.base)) {
+      try { return await codexResponses(route, req, input, res, signal); }
+      catch (error) {
+        preferredResponses.delete(route.base);
+        if (signal.aborted) throw error;
+        return fail(res, Number(error.status) >= 400 && Number(error.status) <= 599 ? Number(error.status) : 502, 'Upstream request failed');
+      }
+    }
+    let upstream;
+    try {
+      upstream = await postUpstream(route, '/responses', input.body,
+        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return fail(res, 502, 'Upstream request failed');
+    }
+    if (usable(upstream)) return forward(res, upstream, signal, input.metrics);
+    const status = upstream.status;
+    const fallback = await compatibilityRefusal(upstream);
+    await discard(upstream);
+    if (fallback) {
+      try {
+        const result = await codexResponses(route, req, input, res, signal);
+        rememberResponses(route.base);
+        return result;
+      } catch (fallbackError) {
+        const fallbackStatus = Number(fallbackError.status);
+        return fail(res, fallbackStatus >= 400 && fallbackStatus <= 599 ? fallbackStatus : 502, 'Upstream request failed');
+      }
+    }
+    return fail(res, status >= 400 && status <= 599 ? status : 502, 'Upstream request failed');
+  }
+
+  async function handle(req, res) {
+    requests++;
+    const started = performance.now();
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer;
+    let requestModel = '';
+    let requestRoute = null;
+    let finished = false;
+    const metrics = { failed: false, usage: null };
+    function finish() {
+      if (finished) return;
+      finished = true;
+      active.delete(finish);
+      clearTimeout(timer);
+      lastMs = Math.round(performance.now() - started);
+      const succeeded = res.writableFinished && res.statusCode < 400 && !signal.aborted && !metrics.failed;
+      const item = { at: new Date().toISOString(), method: req.method,
+        path: req.url === '/v1/models' || POST_PATHS.has(req.url) ? req.url : '/other',
+        model: requestModel, status: res.statusCode || 0, ok: succeeded, ms: lastMs };
+      if (!succeeded) failed++;
+      else if (req.method === 'POST' && POST_PATHS.has(req.url)) {
+        recordModel(lastMs, metrics.usage);
+        if (metrics.usage) item.tokens = metrics.usage.totalTokens;
+        if (typeof onModelResult === 'function' && requestModel && requestRoute) {
+          Promise.resolve(onModelResult(requestModel, lastMs, succeeded, requestRoute)).catch(() => {});
+        }
+      }
+      recent.unshift(item);
+      if (recent.length > 30) recent.length = 30;
+      if (!res.writableFinished) controller.abort();
+    }
+    function deadline(ms, code) {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        controller.abort();
+        fail(res, code, 'Request timed out');
+      }, ms);
+    }
+    active.add(finish);
+    res.once('finish', finish);
+    res.once('close', finish);
+    res.on('error', () => res.destroy());
+    req.on('error', () => res.destroy());
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      if (!authorized(req, token)) return fail(res, 401, 'Invalid relay token');
+      const listing = req.method === 'GET' && req.url === '/v1/models';
+      const suffix = req.method === 'POST' && POST_PATHS.get(req.url);
+      if (!listing && !suffix) return fail(res, 404, 'Endpoint not found');
+      if (listing && (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0)) {
+        return fail(res, 400, 'Unexpected request body');
+      }
+      let input;
+      if (!listing) {
+        deadline(INPUT_MS, 408);
+        if (req.headers.expect) res.writeContinue();
+        input = await readInput(req);
+        if (signal.aborted) return;
+        if (input.tooLarge) return fail(res, 413, 'Request too large');
+        if (typeof input.model !== 'string' || !input.model.trim()) return fail(res, 400, 'Expected JSON with a model');
+      }
+      deadline(UPSTREAM_MS, 504);
+      const configured = await routes();
+      if (signal.aborted) return;
+      const index = modelIndex(configured, token);
+      for (const model of cursors.keys()) if (!index.has(model)) cursors.delete(model);
+      if (listing) {
+        const data = Array.from(index.keys(), id => ({ id, object: 'model', created: 0, owned_by: 'local' }));
+        return sendJson(res, 200, { object: 'list', data });
+      }
+      const candidates = index.get(input.model);
+      if (!candidates) return fail(res, 404, 'Model not found');
+      const route = select(input.model, candidates);
+      requestRoute = route;
+      requestModel = input.model.slice(0, 200).replace(/[\r\n\x00-\x1f]/g, '');
+      input.metrics = metrics;
+      if (suffix === '/chat/completions') return await handleChat(route, req, input, res, signal);
+      return await handleResponses(route, req, input, res, signal);
+    } catch {
+      if (!signal.aborted) fail(res, 502, 'Upstream request failed');
+    }
+  }
+
+  function serialize(operation) {
+    const result = lifecycle.then(operation);
+    lifecycle = result.catch(() => {});
+    return result;
+  }
+
+  function start(secret) {
+    return serialize(async () => {
+      if (!validToken(secret)) throw new TypeError('Invalid relay token');
+      if (server) {
+        if (!token.equals(Buffer.from(secret))) throw new Error('Relay already running');
+        return status();
+      }
+      const listener = http.createServer({ headersTimeout: 10000, requestTimeout: INPUT_MS }, handle);
+      listener.on('checkContinue', handle);
+      listener.on('checkExpectation', (req, res) => {
+        res.writeHead(417, { Connection: 'close', 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { type: 'relay_error', message: 'Unsupported Expect header' } }));
+      });
+      listener.listen(port, HOST);
+      await once(listener, 'listening');
+      requests = failed = modelCount = modelMs = 0;
+      recent.length = 0;
+      lastMs = lastModelMs = null;
+      Object.assign(usage, emptyUsage);
+      server = listener;
+      token = Buffer.from(secret);
+      return status();
+    });
+  }
+
+  function stop() {
+    return serialize(async () => {
+      if (!server) return;
+      const closed = new Promise(resolve => server.close(resolve));
+      for (const finish of active) finish();
+      server.closeAllConnections();
+      token.fill(0);
+      token = server = undefined;
+      cursors.clear();
+      preferredResponses.clear();
+      await closed;
+    });
+  }
+
+  return { start, stop, status };
+}
+
+module.exports = { createRelay };

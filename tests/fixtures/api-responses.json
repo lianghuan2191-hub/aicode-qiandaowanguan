@@ -1,0 +1,51 @@
+{
+  "duplicateCheckin": {
+    "status": 200,
+    "body": { "success": false, "message": "今日已签到" }
+  },
+  "duplicateCheckinCode": {
+    "status": 409,
+    "body": { "reason": "DAILY_CHECKIN_COMPLETED" }
+  },
+  "negativeCheckin": {
+    "status": 200,
+    "body": { "success": false, "message": "check-in is not done" }
+  },
+  "expiredPanelToken": {
+    "status": 401,
+    "body": { "code": 401, "message": "token expired" }
+  },
+  "refreshedPanelToken": {
+    "status": 200,
+    "body": { "code": 0, "data": { "access_token": "new", "refresh_token": "refresh-new" } }
+  },
+  "profile": {
+    "status": 200,
+    "body": { "code": 0, "data": { "id": "u1", "username": "fixture", "quota": 1000000 } }
+  },
+  "checkinStatus": {
+    "status": 200,
+    "body": { "code": 0, "data": { "checked_in_today": false, "quota": 1000000 } }
+  },
+  "missingEndpoint": {
+    "status": 404,
+    "body": { "message": "endpoint not found" }
+  },
+  "rateLimited": {
+    "status": 429,
+    "body": { "message": "rate limited" }
+  },
+  "checkinFailure": {
+    "status": 500,
+    "body": { "success": false, "message": "temporary check-in failure" }
+  },
+  "checkinSuccess": {
+    "status": 200,
+    "body": { "success": true, "data": { "quota_awarded": 250000 } }
+  },
+  "relayUsage": {
+    "prompt_tokens": 2,
+    "completion_tokens": 3,
+    "total_tokens": 5
+  }
+}

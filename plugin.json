@@ -1,0 +1,166 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "local.checkin-gateway",
+  "name": {
+    "default": "Check-in Gateway",
+    "zh-CN": "签到网关"
+  },
+  "version": "1.3.0",
+  "publisher": "local",
+  "repository": "https://github.com/lianghuan2191-hub/aicode-qiandaowanguan.git",
+  "description": {
+    "default": "A local multi-site check-in dashboard for New API, Veloera, One API, Sub2API and compatible relay sites. The optional loopback OpenAI relay only uses separate upstream model keys explicitly opted into routing.",
+    "zh-CN": "多站点签到、余额与收益账本、定时任务、悬浮统计和 WebDAV 加密备份。可选本机 OpenAI 兼容网关，支持多上游顺序、轮询或低延迟路由。"
+  },
+  "license": "MIT",
+  "icon": "icons/mark.png",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js",
+    "resident": true
+  },
+  "contributes": {
+    "configPage": "dist/pages/config.html",
+    "overlay": {
+      "purpose": "查看本地签到进度、余额、今日收益、网关用量与模型响应耗时",
+      "surfaces": [
+        {
+          "id": "pocket",
+          "page": "dist/pages/overlay.html",
+          "width": 48,
+          "height": 48,
+          "draggable": true,
+          "snap": "x"
+        }
+      ]
+    },
+    "providers": [
+      {
+        "id": "gateway",
+        "name": {"default": "Check-in Gateway", "zh-CN": "签到网关"},
+        "description": {"default": "A user-managed local OpenAI-compatible relay. Startup is controlled in the plugin dashboard.", "zh-CN": "本机 OpenAI 兼容模型转发。网关启停由插件面板控制。"},
+        "format": "openai",
+        "baseUrl": "http://127.0.0.1:18947/v1"
+      }
+    ],
+    "skills": [
+      {
+        "id": "checkin-gateway",
+        "file": "skills/checkin-gateway/SKILL.md"
+      }
+    ],
+    "tools": [
+      {
+        "id": "state",
+        "title": {
+          "default": "Read check-in dashboard",
+          "zh-CN": "读取签到看板"
+        },
+        "description": {
+          "default": "Read sites, accounts, today's check-in status, balances, rewards and cached models. Credentials are never returned.",
+          "zh-CN": "读取本地签到看板，包括站点、账号、今日签到状态、余额、奖励和已缓存模型；绝不返回任何凭据。"
+        },
+        "inputSchema": "schemas/state.input.json",
+        "handler": "tools.state"
+      },
+      {
+        "id": "checkin",
+        "title": {
+          "default": "Run a real check-in",
+          "zh-CN": "执行真实签到"
+        },
+        "description": {
+          "default": "Send a real check-in request to user-configured sites using their encrypted credentials. This may claim real rewards. Skip already-checked accounts unless explicitly requested otherwise.",
+          "zh-CN": "使用本地加密凭据对用户自行配置的站点发送真实签到请求，可能领取真实额度。默认跳过已签账号。"
+        },
+        "inputSchema": "schemas/checkin.input.json",
+        "handler": "tools.checkin"
+      },
+      {
+        "id": "refresh",
+        "title": {
+          "default": "Refresh balances and status",
+          "zh-CN": "刷新余额与状态"
+        },
+        "description": {
+          "default": "Read profiles, balances and check-in status without performing a check-in.",
+          "zh-CN": "只读刷新账号资料、余额和签到状态，不提交签到。"
+        },
+        "inputSchema": "schemas/refresh.input.json",
+        "handler": "tools.refresh"
+      },
+      {
+        "id": "models",
+        "title": {
+          "default": "Fetch upstream models",
+          "zh-CN": "拉取上游模型"
+        },
+        "description": {
+          "default": "Fetch an account's model catalog using its separate model API key. Never fall back to a sign-in token or cookie for catalog access.",
+          "zh-CN": "只用账号单独提供的模型 API Key 拉取模型，绝不将签到令牌或 Cookie 复用为模型密钥。"
+        },
+        "inputSchema": "schemas/models.input.json",
+        "handler": "tools.models"
+      },
+      {
+        "id": "probe",
+        "title": {
+          "default": "Probe site compatibility",
+          "zh-CN": "只读检测站点兼容性"
+        },
+        "description": {
+          "default": "Verify profile access and check-in status with read-only requests. Does not claim rewards or test models.",
+          "zh-CN": "只读验证账号授权和签到状态，不提交签到或测试模型。"
+        },
+        "inputSchema": "schemas/probe.input.json",
+        "handler": "tools.probe"
+      },
+      {
+        "id": "gateway",
+        "title": {
+          "default": "Control local gateway",
+          "zh-CN": "控制本机网关"
+        },
+        "description": {
+          "default": "Read local relay status, start or stop the loopback-only OpenAI-compatible gateway. It forwards only to explicitly authorized accounts with separate model API keys and never performs check-ins.",
+          "zh-CN": "查询本机转发状态或启动/停止仅绑定 127.0.0.1 的 OpenAI 兼容网关。仅转发至用户明确加入路由且独立配置模型 Key 的账号，绝不执行签到。"
+        },
+        "inputSchema": "schemas/gateway.input.json",
+        "handler": "tools.gateway"
+      }
+    ],
+    "hooks": [
+      {
+        "id": "boot",
+        "event": "app.started",
+        "handler": "hooks.boot"
+      },
+      {
+        "id": "enable",
+        "event": "plugin.enabled",
+        "handler": "hooks.boot"
+      },
+      {
+        "id": "disable",
+        "event": "plugin.disabled",
+        "handler": "hooks.stop"
+      }
+    ],
+    "uiEntries": [
+      {
+        "id": "drawer",
+        "title": {
+          "default": "Check-in Gateway",
+          "zh-CN": "签到网关"
+        },
+        "slot": "drawer.footer",
+        "page": "dist/pages/config.html",
+        "icon": "cloud"
+      }
+    ]
+  }
+}

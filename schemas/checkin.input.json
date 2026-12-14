@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "properties": {
+    "siteId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "要签到的站点 ID；AI 工具必须显式指定，不支持隐式全站签到。"
+    },
+    "accountId": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "skipDone": {
+      "type": "boolean",
+      "default": true
+    },
+    "retry": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2,
+      "default": 1
+    }
+  },
+  "required": ["siteId"],
+  "additionalProperties": false
+}

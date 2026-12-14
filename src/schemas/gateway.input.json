@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["status", "start", "stop"],
+      "description": "Read relay status, or start/stop the loopback gateway. Copying or resetting the bearer key and saving gateway settings are only available in the plugin management page."
+    },
+    "strategy": {
+      "type": "string",
+      "enum": ["order", "round", "latency"]
+    },
+    "autoStart": {
+      "type": "boolean"
+    },
+    "defaultSiteId": {
+      "type": "string",
+      "maxLength": 80,
+      "description": "Optional site ID to use exclusively for model routing; empty means all eligible sites."
+    }
+  },
+  "required": ["action"],
+  "additionalProperties": false
+}
