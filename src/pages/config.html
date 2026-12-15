@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="/__aicode/theme.css">
 <link rel="stylesheet" href="./assets/app.css">
+<link rel="stylesheet" href="./assets/design-system.css">
 <script src="/__aicode/aicode.js"></script>
 <title>签到网关</title>
 <style>
@@ -29,7 +30,7 @@
 .auth-box{padding:12px;border:1px solid var(--line);border-radius:13px;background:#eff8f1;margin:10px 0}.auth-box .hint{margin:6px 0;overflow-wrap:anywhere}.auth-box .actions{margin:8px 0 12px}.auth-box+.field{margin-top:12px}.auth-box strong{font-size:13px}.action-error{font-size:12px;color:#963d40;overflow-wrap:anywhere;margin-top:7px}.auth-box [role=alert]:empty{display:none}#browser-approval{z-index:150;position:fixed;inset:0;background:#0a211c66;display:grid;place-items:center;padding:16px}#browser-approval[hidden]{display:none !important}#browser-approval .panel{background:#f9fffb;width:min(100%,410px);max-height:100%;overflow:auto}#browser-target{overflow-wrap:anywhere}.account .actions>.btn{flex-grow:1}.account .account-name{font-size:13px}
 </style>
 </head>
-<body>
+<body class="gateway-config">
 <div class="page">
   <div id="react-root"></div>
   <main id="view"></main>
@@ -43,8 +44,8 @@
 'use strict';
 (function () {
   const $ = selector => document.querySelector(selector);
-  const model = { state: null, tab: 'sites', busy: new Set(), exportText: '', loadError: '', checkinProgress: null, progressTimer: null };
-  let toastTimer, loginDialog = null, browserApproval = null;
+  const model = { state: null, tab: 'sites', busy: new Set(), exportText: '', loadError: '', checkinProgress: null, progressTimer: null, requestSearch: '', requestStatus: 'all' };
+  let toastTimer, loginDialog = null, browserApproval = null, dialogRestoreFocus = null;
   function esc(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char])); }
   function money(value) { if (value == null) return '—'; const number = Number(value); return Number.isFinite(number) ? '$' + number.toFixed(2) : '—'; }
   function call(handler, args) { return window.aicode.invoke(handler, args || {}); }
@@ -91,7 +92,7 @@
     const progress = model.checkinProgress || model.state?.checkinProgress;
     if (!progress || !progress.total) return '';
     const percent = Math.min(100, Math.round((progress.completed / progress.total) * 100));
-    return `<section class="panel checkin-progress" aria-live="polite"><div class="section-title"><h2>批量签到进行中</h2><button class="btn danger small" data-action="stop-checkin">停止</button></div><p>${esc(progress.currentSite || '准备中')} / ${esc(progress.currentAccount || '准备中')} · ${progress.completed}/${progress.total} · ${percent}%</p><div class="progress-track"><div class="progress-fill" style="width:${percent}%"></div></div></section>`;
+    return `<section class="panel checkin-progress" aria-live="polite"><div class="section-title"><h2>批量签到进行中</h2><button class="btn danger small" data-action="stop-checkin">停止</button></div><p>${esc(progress.currentSite || '准备中')} / ${esc(progress.currentAccount || '准备中')} · ${progress.completed}/${progress.total} · ${percent}%</p><div class="progress-track" role="progressbar" aria-label="批量签到进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><div class="progress-fill" style="width:${percent}%"></div></div></section>`;
   }
   function renderSites() {
     const sites = model.state.sites || [];
@@ -145,33 +146,63 @@
     $('#model-site-filter').onchange = event => { model.modelSite=event.target.value; model.modelAccount=''; renderModels(); };
     $('#model-account-filter').onchange = event => { model.modelAccount=event.target.value; renderModels(); };
   }
+  function filteredGatewayLogs(logs) {
+    const query = (model.requestSearch || '').trim().toLowerCase();
+    return logs.filter(item => {
+      const matchesStatus = model.requestStatus === 'all' || (model.requestStatus === 'success' ? item.ok : !item.ok);
+      const haystack = [item.requestId,item.method,item.path,item.model,item.siteName,item.accountName,item.status].join(' ').toLowerCase();
+      return matchesStatus && (!query || haystack.includes(query));
+    });
+  }
+  function renderRequestLogs(logs) {
+    const filtered = filteredGatewayLogs(logs || []);
+    const rows = filtered.map(item => `<details class="request-log-item"><summary class="request-row"><span class="badge ${item.ok?'good':'fail'}">${item.ok?'成功':'失败'} · ${esc(item.status)}</span><span class="request-detail"><strong>${esc(item.model || item.method+' '+item.path)}</strong><small>${new Date(item.at).toLocaleString()} · ${esc(item.ms)} ms · ${esc(item.siteName || '未路由')}${item.accountName ? ' / '+esc(item.accountName) : ''}</small></span><span class="request-expand" aria-hidden="true">⌄</span></summary><div class="request-log-detail"><div><span>Request ID</span><code>${esc(item.requestId || '—')}</code><button class="btn small" type="button" data-action="request-copy-id" data-request-id="${esc(item.requestId || '')}" ${item.requestId?'':'disabled'}>复制 ID</button></div><div><span>接口</span><code>${esc(item.method)} ${esc(item.path)}</code></div><div><span>上游</span><code>${esc(item.siteName || '—')}${item.accountName ? ' / '+esc(item.accountName) : ''}</code></div><div><span>用量</span><code>${item.tokens == null ? '—' : `${esc(item.tokens)} Token（输入 ${esc(item.inputTokens ?? '—')} · 输出 ${esc(item.outputTokens ?? '—')}）`}</code></div></div></details>`).join('');
+    return `<section class="panel request-log-panel"><div class="section-title"><div><h2>最近请求</h2><span class="hint">最近 ${logs.length} / 30 条 · 仅含元数据，不记录请求正文和凭据</span></div><button class="btn small" data-action="export-requests" ${filtered.length?'':'disabled'}>导出 CSV</button></div><div class="request-filters"><div class="field"><label for="request-search">搜索请求</label><input id="request-search" type="search" value="${esc(model.requestSearch)}" placeholder="Request ID、模型、站点或账号"></div><div class="field"><label for="request-status">请求状态</label><select id="request-status"><option value="all" ${model.requestStatus==='all'?'selected':''}>全部状态</option><option value="success" ${model.requestStatus==='success'?'selected':''}>成功</option><option value="failed" ${model.requestStatus==='failed'?'selected':''}>失败</option></select></div></div>${rows || `<div class="empty">${logs.length ? '没有匹配的请求。' : '网关请求记录会显示在这里。'}</div>`}</section>`;
+  }
+  async function exportGatewayRequests() {
+    const logs = filteredGatewayLogs(model.state.gateway?.recent || []);
+    if (!logs.length) return message('当前没有可导出的请求');
+    try {
+      const result = await call('ui.exportRequests',{logs});
+      message(`已导出 ${result.count} 条脱敏请求记录：${result.path}`);
+    } catch (error) { message('导出失败：' + error.message); }
+  }
   function renderGateway() {
     const {settings:s, gateway:g, sites} = model.state;
-    const routes = sites.filter(site => site.enabled && (!s.defaultSiteId || site.id === s.defaultSiteId)).flatMap(site => site.accounts.filter(a => a.enabled && a.routed && a.modelKeySaved && a.models.length).map(a => ({site,a})));
-    const count = new Set(routes.flatMap(({a}) => a.models)).size;
+    const keyPool = model.state.keyPool || {active:0,cooling:0,invalid:0,total:0,bySite:[],todayStats:{}};
+    const pools = sites.filter(site => site.enabled && (!s.defaultSiteId || site.id === s.defaultSiteId)).map(site => ({site,keys:(site.modelKeys||[]).filter(key=>key.enabled&&key.routed&&!key.invalid)}));
+    const routes = pools.flatMap(({site,keys}) => keys.map(key => ({site,key})));
+    const count = new Set(routes.flatMap(({key}) => key.models || [])).size;
     const defaultSiteOptions = sites.map(site => {
-      const accounts = site.enabled ? site.accounts.filter(account => account.enabled && account.routed && account.modelKeySaved && account.models.length) : [];
-      const models = new Set(accounts.flatMap(account => account.models)).size;
-      const availability = !site.enabled ? '已停用' : `${accounts.length} 个账号 · ${models} 个模型`;
+      const keys = site.enabled ? (site.modelKeys||[]).filter(key=>key.enabled&&key.routed&&!key.invalid) : [];
+      const models = new Set(keys.flatMap(key => key.models || [])).size;
+      const availability = !site.enabled ? '已停用' : `${keys.length} 个 Key · ${models} 个模型`;
       return `<option value="${esc(site.id)}" ${s.defaultSiteId===site.id?'selected':''} ${!site.enabled && s.defaultSiteId!==site.id?'disabled':''}>${esc(site.name)} · ${availability}</option>`;
     }).join('');
     const routingScope = s.defaultSiteId ? sites.find(site => site.id === s.defaultSiteId)?.name || '已选供应商' : '全部启用供应商';
     const routingWarning = routes.length ? '' : '<p class="hint"><span class="badge warn">当前没有可路由账号</span> 检查所选供应商、账号启用状态、独立模型 Key 和已缓存模型。</p>';
     $('#view').innerHTML = `<section class="panel console"><div class="section-title"><h2>运行总览 · 网关${g.running ? '运行中' : '已停止'}</h2><button class="btn primary" data-action="gw-${g.running?'stop':'start'}">${g.running?'停止':'启动网关'}</button></div>
       <code>${esc(g.baseUrl || `http://127.0.0.1:${s.port}/v1`)}</code>
-      <p>${routes.length} 个上游 · ${count} 个模型 · ${g.active} 个进行中</p><p>请求 ${g.requests} · 成功 ${Math.max(0,g.requests-g.failed-g.active)} · 失败 ${g.failed}</p>
+      <p>${pools.reduce((sum,pool)=>sum+pool.keys.length,0)} 个活跃 Key · ${count} 个模型 · ${g.active} 个进行中</p><p>请求 ${g.requests} · 成功 ${Math.max(0,g.requests-g.failed-g.active)} · 失败 ${g.failed}</p>
       <p>生成响应耗时 · 最近 ${g.lastModelMs == null?'—':g.lastModelMs+' ms'} · 平均 ${g.averageMs == null?'—':g.averageMs+' ms'}</p>
       <p>本次运行用量 ${g.usage?.totalTokens?.toLocaleString('zh-CN') ?? '—'} Token · 成功生成 ${g.modelCount || 0} 次，其中 ${g.usage?.reported || 0} 次上报用量</p>
       <div class="actions"><button class="btn small" data-action="gw-url">复制地址</button><button class="btn small" data-action="gw-copy" ${g.running?'':'disabled'}>复制网关密钥</button><button class="btn small" data-action="gw-reset" ${g.running?'disabled':''}>重置密钥</button></div></section>
       <section class="panel route-panel"><div class="section-title"><div><h2>路由设置</h2><p>当前范围：${esc(routingScope)} · ${routes.length} 个可路由账号 · ${count} 个模型</p></div><span class="badge ${routes.length?'good':'warn'}">${routes.length?'路由就绪':'需要配置上游'}</span></div>
         <div class="form-grid"><div class="field"><label for="default-site">默认使用供应商（站点）</label><select id="default-site"><option value="">全部启用供应商</option>${defaultSiteOptions}</select><div class="hint">只显示站点名称和可路由账号/模型数量。选择单个站点后，不会切到其他站点。</div></div><div class="field"><label for="strategy">同供应商同名模型的账号分配</label><select id="strategy">${[['order','按账号顺序'],['round','账号轮询'],['latency','延迟最低账号']].map(([v,t])=>`<option value="${v}" ${s.strategy===v?'selected':''}>${t}</option>`).join('')}</select><div class="hint">该策略只在所选供应商内的账号之间生效。</div></div></div>
         ${routingWarning}<div class="hint">网关端口固定为 ${s.port}，与自动注册的 AiCode Provider 地址一致。</div><label class="toggle-row">随 AiCode 启动网关<input id="gateway-auto" type="checkbox" ${s.autoStart?'checked':''}></label><button class="btn primary" data-action="gw-save">保存网关设置</button></section>
-      <section class="panel"><div class="section-title"><h2>最近请求</h2><span class="hint">最多保留 30 条 · 不记录密钥和请求正文</span></div>${g.recent?.length ? `<div class="request-list">${g.recent.map(item => `<div class="request-row"><span class="badge ${item.ok?'good':'fail'}">${item.ok?'成功':'失败'} · ${item.status}</span><div class="request-detail"><strong>${esc(item.method)} ${esc(item.path)}${item.model?` · ${esc(item.model)}`:''}</strong><small>${new Date(item.at).toLocaleString()} · ${item.ms} ms${item.tokens == null?'':` · ${item.tokens} Token`}</small></div></div>`).join('')}</div>` : `<div class="empty">网关请求记录会显示在这里。</div>`}</section>
+      <section class="panel"><div class="section-title"><div><h2>模型 Key 池</h2><p>按供应商聚合可路由 Key，失败只在同一供应商内有限切换。</p></div><span class="badge ${keyPool.active?'good':'warn'}">${keyPool.active} 可用</span></div>${keyPool.bySite.length ? pools.map(({site,keys}) => {
+        const keyRows = (site.modelKeys||[]).map(key => `<div class="request-row"><div class="request-detail"><strong>${esc(key.label)}</strong><small>${(key.models||[]).length} 个模型 · ${key.stats?.lastLatencyMs==null?'待使用':'最近 '+key.stats.lastLatencyMs+' ms'}${key.stats?.lastErrorType?' · '+esc(key.stats.lastErrorType):''}</small></div><span class="badge ${key.invalid?'fail':key.cooldownUntil>Date.now()?'warn':'good'}">${key.invalid?'已失效':key.cooldownUntil>Date.now()?'冷却中':'可用'}</span><div class="actions"><button class="btn small" data-action="edit-key" data-site="${esc(site.id)}" data-key="${esc(key.id)}" ${key.legacy?'disabled':''}>编辑</button><button class="btn small danger" data-action="delete-key" data-site="${esc(site.id)}" data-key="${esc(key.id)}" ${key.legacy?'disabled':''}>删除</button></div></div>`).join('');
+        return `<div class="section-title"><div><strong>${esc(site.name)}</strong><div class="hint">${esc(site.upstreamProtocol)} · ${esc(site.clientProfile)} · ${keys.length} 个可路由 Key</div></div><span class="badge">${keys.length} 路由</span></div><div class="accounts">${keyRows}</div><div class="actions"><button class="btn small soft" data-action="add-key" data-site="${esc(site.id)}">＋ 添加模型 Key</button></div>`;
+      }).join('') : '<div class="empty">还没有可路由的模型 Key。到「站点与账号」页为账号填写模型 API Key 并加入网关，或在此添加独立 Key。</div>'}</section>
+      <section class="panel"><div class="section-title"><div><h2>上下文策略</h2><p>按估算 Token 裁剪超长会话，仅保护工具调用原子组。</p></div><span class="badge ${keyPool.total?'good':'warn'}">${keyPool.total} Key</span></div><div class="form-grid"><div class="field"><label for="ctx-enabled">启用上下文裁剪</label><select id="ctx-enabled"><option value="false" ${!sites.some(s=>s.contextPolicy?.enabled)?'selected':''}>关闭</option><option value="true" ${sites.some(s=>s.contextPolicy?.enabled)?'selected':''}>开启</option></select></div><div class="field"><label for="ctx-max">最大估算输入 Token</label><input id="ctx-max" type="number" min="1000" step="1000" value="${sites.find(s=>s.contextPolicy?.enabled)?.contextPolicy?.maxInputTokens || 20000}"></div><div class="field"><label for="ctx-keep">保留最近轮次</label><input id="ctx-keep" type="number" min="1" max="100" value="${sites.find(s=>s.contextPolicy?.enabled)?.contextPolicy?.keepRecent || 8}"></div><div class="field"><label for="ctx-tool">单个工具结果最大字符</label><input id="ctx-tool" type="number" min="200" step="100" value="${sites.find(s=>s.contextPolicy?.enabled)?.contextPolicy?.maxToolResultChars || 4000}"></div></div><div class="hint">按字节估算，非精确 Token；开启后超预算且无法安全裁剪时返回 400，不静默改变语义。</div><button class="btn primary" data-action="save-context">保存上下文策略</button></section>
+      ${renderRequestLogs(g.recent || [])}
       <section class="panel"><h2>上游账号</h2><p>编辑账号，填入独立模型 API Key，勾选加入网关后拉取模型。调用会消耗对应站点额度。</p>
-      ${routes.map(({site,a})=>`<div class="section-title"><span>${esc(site.name)} / ${esc(a.name)}<div class="hint">${a.models.length} 个模型 · ${a.generationLatencyMs == null ? (a.catalogLatencyMs == null ? '待更新' : '目录 '+a.catalogLatencyMs+' ms') : '生成 '+a.generationLatencyMs+' ms'}</div></span><button class="btn small" data-action="models-account" data-site="${esc(site.id)}" data-account="${esc(a.id)}">拉取模型</button></div>`).join('')}
+      ${routes.map(({site,key})=>`<div class="section-title"><span>${esc(site.name)} / ${esc(key.label)}<div class="hint">${(key.models||[]).length} 个模型 · ${key.stats?.lastErrorType ? '最近 '+esc(key.stats.lastErrorType) : key.stats?.lastLatencyMs == null ? '待使用' : '最近 '+key.stats.lastLatencyMs+' ms'}</div></span><span class="badge ${key.cooldownUntil>Date.now()?'warn':key.invalid?'fail':'good'}">${key.cooldownUntil>Date.now()?'冷却中':key.invalid?'已失效':'可用'}</span></div>`).join('')}
       <div class="actions"><button class="btn" data-tab="sites">管理站点与账号</button></div></section>
       <section class="panel"><h2>接入 AiCode</h2><p>插件启用后会自动注册「签到网关」Provider。启动网关时写入本机密钥并同步模型目录，无需手工新建供应商。支持 Chat Completions、Responses 和流式输出，只转回所选上游，失败不跨站重试。</p></section>
       <section class="panel"><h2>Codex 专用中转</h2><p>星驰、OpenMinds 等站点只接受 Codex / WorkBuddy 客户端；网关会自动切换 Responses 并补充客户端请求头，无需手工改协议。若仍失败，可在供应商「选项」开启「Response API (新版)」，并添加 <b>originator: codex_cli_rs</b> 与 <b>User-Agent: codex_cli_rs/0.169.0</b>。图像模型（gpt-image-*）不能用对话测试。</p></section>`;
+    $('#request-search').oninput = event => { model.requestSearch=event.target.value; const cursor=event.target.selectionStart; renderGateway(); const input=$('#request-search'); input.focus(); input.setSelectionRange(cursor,cursor); };
+    $('#request-status').onchange = event => { model.requestStatus=event.target.value; renderGateway(); };
   }
   function renderSettings() {
     const settings = model.state.settings || {};
@@ -196,13 +227,28 @@
   function renderSiteForm(site) {
     const edit = Boolean(site);
     const current = site || { name: '', baseUrl: 'https://', family: 'auto', loginUrl: '', profilePath: '', checkinStatusPath: '', checkinPath: '', checkinMethod: 'POST', modelsBase: '', enabled: true };
-    showDialog(`${edit ? '编辑' : '添加'}站点`, `<form id="site-form"><div class="form-grid">${field('站点显示名称','name',current.name,'text','我的中转站','required')}${field('站点基础地址','baseUrl',current.baseUrl,'url','https://relay.example.com','required')}<div class="field"><label for="field-family">站点类型</label><select id="field-family" name="family"><option value="auto" ${current.family==='auto'?'selected':''}>自动 / New API</option><option value="newapi" ${current.family==='newapi'?'selected':''}>New API / One API</option><option value="veloera" ${current.family==='veloera'?'selected':''}>Veloera</option><option value="one-api" ${current.family==='one-api'?'selected':''}>One API</option><option value="sub2api" ${current.family==='sub2api'?'selected':''}>Sub2API</option><option value="custom" ${current.family==='custom'?'selected':''}>自定义同源接口</option></select></div>${field('外部登录页面（可选）','loginUrl',current.loginUrl,'url','默认打开站点首页')}${field('用户资料接口路径（可选）','profilePath',current.profilePath,'text','默认 /api/user/self')}${field('签到状态接口路径（可选）','checkinStatusPath',current.checkinStatusPath,'text','默认按站点类型检测')}${field('模型接口基址（可选）','modelsBase',current.modelsBase,'url','默认采用站点 /v1')}<div class="field"><label for="field-enabled">站点状态</label><select id="field-enabled" name="enabled"><option value="true" ${current.enabled!==false?'selected':''}>启用</option><option value="false" ${current.enabled===false?'selected':''}>停用</option></select></div>${field('自定义签到路径（可选）','checkinPath',current.checkinPath,'text','默认按站点类型检测')}${field('自定义签到 HTTP 方法','checkinMethod',current.checkinMethod || 'POST','text','POST')}<div class="field"><label for="field-checkinBody">自定义 JSON 请求体（可选）</label><input id="field-checkinBody" name="checkinBody" type="text" value="${esc(current.checkinBody ? JSON.stringify(current.checkinBody) : '')}" placeholder="例如 {}"></div></div><div class="hint">站点基础地址用于 API 请求；登录页、用户资料和签到状态接口均限制在同一域名。浏览器登录不会自动授权插件。Sub2API 默认按站点选择签到接口，通常不需要手填路径。</div><div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button><button class="btn primary" type="submit">保存站点</button></div></form>`);
+    showDialog(`${edit ? '编辑' : '添加'}站点`, `<form id="site-form"><div class="form-grid">${field('站点显示名称','name',current.name,'text','我的中转站','required')}${field('站点基础地址','baseUrl',current.baseUrl,'url','https://relay.example.com','required')}<div class="field"><label for="field-family">站点类型</label><select id="field-family" name="family"><option value="auto" ${current.family==='auto'?'selected':''}>自动 / New API</option><option value="newapi" ${current.family==='newapi'?'selected':''}>New API / One API</option><option value="veloera" ${current.family==='veloera'?'selected':''}>Veloera</option><option value="one-api" ${current.family==='one-api'?'selected':''}>One API</option><option value="sub2api" ${current.family==='sub2api'?'selected':''}>Sub2API</option><option value="custom" ${current.family==='custom'?'selected':''}>自定义同源接口</option></select></div>${field('外部登录页面（可选）','loginUrl',current.loginUrl,'url','默认打开站点首页')}${field('用户资料接口路径（可选）','profilePath',current.profilePath,'text','默认 /api/user/self')}${field('签到状态接口路径（可选）','checkinStatusPath',current.checkinStatusPath,'text','默认按站点类型检测')}${field('模型接口基址（可选）','modelsBase',current.modelsBase,'url','默认采用站点 /v1')}<div class="field"><label for="field-enabled">站点状态</label><select id="field-enabled" name="enabled"><option value="true" ${current.enabled!==false?'selected':''}>启用</option><option value="false" ${current.enabled===false?'selected':''}>停用</option></select></div>${field('自定义签到路径（可选）','checkinPath',current.checkinPath,'text','默认按站点类型检测')}${field('自定义签到 HTTP 方法','checkinMethod',current.checkinMethod || 'POST','text','POST')}<div class="field"><label for="field-checkinBody">自定义 JSON 请求体（可选）</label><input id="field-checkinBody" name="checkinBody" type="text" value="${esc(current.checkinBody ? JSON.stringify(current.checkinBody) : '')}" placeholder="例如 {}"></div><div class="form-grid"><div class="field"><label for="field-upstreamProtocol">上游协议</label><select id="field-upstreamProtocol" name="upstreamProtocol"><option value="auto" ${current.upstreamProtocol==='auto'?'selected':''}>自动</option><option value="openai" ${current.upstreamProtocol==='openai'?'selected':''}>OpenAI Chat</option><option value="responses" ${current.upstreamProtocol==='responses'?'selected':''}>Responses</option><option value="anthropic" ${current.upstreamProtocol==='anthropic'?'selected':''}>Anthropic Messages</option></select></div><div class="field"><label for="field-clientProfile">客户端兼容模式</label><select id="field-clientProfile" name="clientProfile"><option value="native" ${current.clientProfile==='native'?'selected':''}>原生</option><option value="codex" ${current.clientProfile==='codex'?'selected':''}>Codex</option><option value="claude" ${current.clientProfile==='claude'?'selected':''}>Claude Code</option></select></div><div class="field"><label for="field-keyStrategy">Key 分配策略</label><select id="field-keyStrategy" name="keyStrategy"><option value="priority" ${(current.keyStrategy||'priority')==='priority'?'selected':''}>优先级</option><option value="round" ${current.keyStrategy==='round'?'selected':''}>轮询</option><option value="weighted" ${current.keyStrategy==='weighted'?'selected':''}>权重</option><option value="order" ${current.keyStrategy==='order'?'selected':''}>顺序</option><option value="latency" ${current.keyStrategy==='latency'?'selected':''}>延迟最低</option></select></div></div><label class="toggle-row">允许跨供应商失败切换<input name="allowCrossProviderFallback" type="checkbox" ${current.allowCrossProviderFallback?'checked':''}></label><label class="toggle-row">5xx 自动切换 Key<input name="retryServerErrors" type="checkbox" ${current.retryServerErrors?'checked':''}></label></div><div class="hint">站点基础地址用于 API 请求；登录页、用户资料和签到状态接口均限制在同一域名。浏览器登录不会自动授权插件。Sub2API 默认按站点选择签到接口，通常不需要手填路径。</div><div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button><button class="btn primary" type="submit">保存站点</button></div></form>`);
     $('#site-form').onsubmit = async event => {
       event.preventDefault(); const form = new FormData(event.currentTarget); const payload = Object.fromEntries(form.entries());
       payload.checkinMethod = payload.checkinMethod.toUpperCase(); payload.enabled = payload.enabled !== 'false';
+      payload.allowCrossProviderFallback = form.has('allowCrossProviderFallback'); payload.retryServerErrors = form.has('retryServerErrors');
       if (payload.checkinBody) { try { payload.checkinBody = JSON.parse(payload.checkinBody); } catch { message('自定义请求体不是有效 JSON'); return; } } else payload.checkinBody = null;
       if (edit) payload.id = site.id;
       try { const result = await call('ui.saveSite',{site:payload}); closeDialog(); await load(); message('站点已保存'); }
+      catch (error) { message('保存失败：' + error.message); }
+    };
+  }
+  function renderKeyForm(site, key) {
+    const edit = Boolean(key);
+    const current = key || { label: '', protocol: site.upstreamProtocol, clientProfile: site.clientProfile, priority: 0, weight: 1, models: '', enabled: true };
+    showDialog(`${edit ? '编辑' : '添加'}模型 Key · ${site.name}`, `<form id="key-form"><div class="form-grid">${field('标签','label',current.label,'text','例如：主 Key','required')}${field('模型 API Key',edit?'apiKey':'apiKey','','password',edit?'留空保留原密钥':'加密保存，仅本机使用','autocomplete="new-password"')}<div class="field"><label for="field-protocol">上游协议</label><select id="field-protocol" name="protocol"><option value="auto" ${current.protocol==='auto'?'selected':''}>自动</option><option value="openai" ${current.protocol==='openai'?'selected':''}>OpenAI Chat</option><option value="responses" ${current.protocol==='responses'?'selected':''}>Responses</option><option value="anthropic" ${current.protocol==='anthropic'?'selected':''}>Anthropic Messages</option></select></div><div class="field"><label for="field-profile">客户端兼容模式</label><select id="field-profile" name="clientProfile"><option value="native" ${current.clientProfile==='native'?'selected':''}>原生</option><option value="codex" ${current.clientProfile==='codex'?'selected':''}>Codex</option><option value="claude" ${current.clientProfile==='claude'?'selected':''}>Claude Code</option></select></div><div class="field"><label for="field-priority">优先级（小者优先）</label><input id="field-priority" name="priority" type="number" min="0" max="10000" value="${current.priority||0}"></div><div class="field"><label for="field-weight">权重</label><input id="field-weight" name="weight" type="number" min="1" max="100" value="${current.weight||1}"></div><div class="field"><label for="field-models">模型（逗号分隔，留空不限）</label><input id="field-models" name="models" type="text" value="${esc(Array.isArray(current.models)?current.models.join(','):(current.models||''))}" placeholder="例如 gpt-4o,claude-3-5-sonnet"></div></div><div class="hint">Key 独立加密存储，不写入配置 JSON、日志或未加密备份。旧账号模型 Key 请在账号设置中更新。</div><div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button><button class="btn primary" type="submit">保存 Key</button></div></form>`);
+    $('#key-form').onsubmit = async event => {
+      event.preventDefault(); const form = new FormData(event.currentTarget); const payload = Object.fromEntries(form.entries());
+      payload.priority = Number(payload.priority) || 0; payload.weight = Number(payload.weight) || 1;
+      payload.models = payload.models.split(',').map(item => item.trim()).filter(Boolean);
+      payload.enabled = true;
+      if (edit) payload.id = key.id;
+      try { await call('ui.saveModelKey',{siteId:site.id,apiKey:payload.apiKey,modelKey:payload}); closeDialog(); await load(); message('模型 Key 已保存'); }
       catch (error) { message('保存失败：' + error.message); }
     };
   }
@@ -376,15 +422,29 @@
     const heights = [window.innerHeight, window.visualViewport?.height].filter(value => Number.isFinite(value) && value > 0);
     if (heights.length) document.documentElement.style.setProperty('--app-height', Math.round(Math.min(...heights)) + 'px');
   }
-  function showDialog(title, content) {
-    if (!closeDialog()) return;
-    fitDialogViewport();
-    $('#dialog-root').innerHTML = `<div class="dialog-back" data-action="backdrop"><section class="dialog" role="dialog" aria-modal="true"><div class="dialog-head"><h2>${esc(title)}</h2><button class="btn icon" type="button" data-action="dialog-close" aria-label="关闭">×</button></div>${content}</section></div>`;
+  function focusables(surface) {
+    return [...surface.querySelectorAll('button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])')]
+      .filter(node => !node.disabled && node.getAttribute('aria-hidden') !== 'true' && node.getClientRects().length > 0);
   }
-  function closeDialog() {
+  function focusSurface(surface) {
+    const target = focusables(surface)[0] || surface;
+    target.focus({preventScroll:true});
+  }
+  function showDialog(title, content) {
+    const restoreTarget = document.activeElement;
+    if (!closeDialog(false)) return;
+    dialogRestoreFocus = restoreTarget;
+    fitDialogViewport();
+    $('#dialog-root').innerHTML = `<div class="dialog-back" data-action="backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="plugin-dialog-title" tabindex="-1"><div class="dialog-head"><h2 id="plugin-dialog-title">${esc(title)}</h2><button class="btn icon" type="button" data-action="dialog-close" aria-label="关闭">×</button></div>${content}</section></div>`;
+    focusSurface($('#dialog-root').querySelector('[role="dialog"]'));
+  }
+  function closeDialog(restoreFocus = true) {
     if (loginDialog?.saving) { message('正在保存，请等待结果'); return false; }
     if (loginDialog) { invalidateLoginCapture(loginDialog); loginDialog = null; }
     $('#dialog-root').innerHTML = '';
+    const target = dialogRestoreFocus;
+    dialogRestoreFocus = null;
+    if (restoreFocus && target?.isConnected) target.focus({preventScroll:true});
     return true;
   }
   function findSite(id) { return model.state.sites.find(site => site.id === id); }
@@ -470,12 +530,14 @@
     const tools = window.aicode.tools, panel = $('#browser-approval');
     const owner = {}, handled = new Set();
     browserApproval = owner;
-    let poll, finished = false, cancelled = false, current = null, deciding = false;
+    let poll, finished = false, cancelled = false, current = null, deciding = false, previousFocus = null;
     const hide = () => {
       if (browserApproval !== owner) return;
       panel.hidden = true;
       $('#browser-target').textContent = ''; $('#browser-step').textContent = '';
       $('#browser-allow').onclick = $('#browser-deny').onclick = null;
+      const target = previousFocus; previousFocus = null;
+      if (target?.isConnected && !target.disabled) target.focus({preventScroll:true});
     };
     const reject = approval => tools.resolve(approval.id,'reject').catch(() => {});
     const checkApproval = async () => {
@@ -494,7 +556,9 @@
           $('#browser-description').textContent = text.description;
           $('#browser-step').textContent = [approval.toolName, approval.title, approval.summary].filter(Boolean).join(' · ');
           $('#browser-allow').disabled = $('#browser-deny').disabled = false;
+          previousFocus = document.activeElement;
           panel.hidden = false;
+          focusSurface(panel.querySelector('[role="dialog"]'));
           const decide = async choice => {
             if (finished || deciding || current !== approval) return;
             deciding = true; handled.add(approval.id);
@@ -558,6 +622,13 @@
     const action = button.dataset.action; const site = button.dataset.site ? findSite(button.dataset.site) : null; const account = site && button.dataset.account ? findAccount(site,button.dataset.account) : null;
     if (action === 'dialog-close' || action === 'backdrop' && event.target === button) { closeDialog(); return; }
     if (action === 'close-results') { model.resultsHtml=''; render(); return; }
+    if (action === 'request-copy-id') {
+      if (!button.dataset.requestId) return;
+      try { await window.aicode.clipboard.write(button.dataset.requestId); message('Request ID 已复制'); }
+      catch (error) { message('复制失败：' + error.message); }
+      return;
+    }
+    if (action === 'export-requests') return exportGatewayRequests();
     if (action === 'diagnostics') {
       try {
         const d = await call('ui.diagnostics');
@@ -626,6 +697,29 @@
       } finally { button.disabled=false; if ($('#field-dav-password')) $('#field-dav-password').value=''; }
       return;
     }
+    if (action === 'add-key') { renderKeyForm(site, null); return; }
+    if (action === 'edit-key') {
+      const key = site?.modelKeys?.find(item => item.id === button.dataset.key);
+      if (!key) return message('找不到该模型 Key');
+      renderKeyForm(site, key); return;
+    }
+    if (action === 'delete-key') {
+      if (!confirm('删除此模型 Key 会从网关移除，已保存的密钥也会清除，继续？')) return;
+      try { model.state = await call('ui.deleteModelKey',{siteId:site.id,keyId:button.dataset.key}); render(); message('模型 Key 已删除'); } catch (error) { message(error.message); }
+      return;
+    }
+    if (action === 'save-context') {
+      const enabled = $('#ctx-enabled').value === 'true';
+      const maxInputTokens = Math.max(1000, Math.floor(Number($('#ctx-max').value) || 20000));
+      const keepRecent = Math.max(1, Math.min(100, Math.floor(Number($('#ctx-keep').value) || 8)));
+      const maxToolResultChars = Math.max(200, Math.floor(Number($('#ctx-tool').value) || 4000));
+      try {
+        const targets = sites.filter(item => item.enabled && (!model.state.settings.defaultSiteId || item.id === model.state.settings.defaultSiteId));
+        for (const item of targets) model.state = await call('ui.updateSiteOptions',{siteId:item.id,options:{contextPolicy:{enabled,maxInputTokens,keepRecent,maxToolResultChars}}});
+        render(); message('上下文策略已保存');
+      } catch (error) { message('保存失败：' + error.message); }
+      return;
+    }
     if (action === 'add-site') { renderSiteForm(null); return; }
     if (action === 'edit-site') { renderSiteForm(site); return; }
     if (action === 'add-account') { renderAccountForm(site,null); return; }
@@ -684,7 +778,28 @@
     if ($('#dialog-root').innerHTML) { closeDialog(); return true; }
     return false;
   }
-  document.addEventListener('keydown', event => { if (event.key === 'Escape') dismiss(); });
+  function keepFocusInDialog(event,surface) {
+    if (event.key !== 'Tab') return;
+    const items = focusables(surface);
+    if (!items.length) { event.preventDefault(); surface.focus(); return; }
+    const first = items[0], last = items[items.length-1];
+    if (event.shiftKey && (document.activeElement === first || !surface.contains(document.activeElement))) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !surface.contains(document.activeElement))) {
+      event.preventDefault(); first.focus();
+    }
+  }
+  document.addEventListener('keydown', event => {
+    if (!$('#browser-approval').hidden) {
+      if (event.key === 'Escape') { event.preventDefault(); dismiss(); }
+      else keepFocusInDialog(event,$('#browser-approval').querySelector('[role="dialog"]'));
+      return;
+    }
+    const dialog = $('#dialog-root').querySelector('[role="dialog"]');
+    if (!dialog) return;
+    if (event.key === 'Escape') { event.preventDefault(); closeDialog(); }
+    else keepFocusInDialog(event,dialog);
+  });
   window.addEventListener?.('resize', () => { if ($('#dialog-root').innerHTML) fitDialogViewport(); });
   window.visualViewport?.addEventListener?.('resize', () => { if ($('#dialog-root').innerHTML) fitDialogViewport(); });
   window.aicode.ui.onBack(dismiss).catch(() => message('返回键接管失败，请使用页面关闭按钮'));

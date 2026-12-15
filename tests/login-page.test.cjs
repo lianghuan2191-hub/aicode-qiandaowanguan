@@ -23,7 +23,7 @@ function pageFixture(handlers={}) {
   class Element {
     constructor(id='',tag='div',attributes='') {
       this.id=id; this.tag=tag; this.attributes=attributes; this.children=[]; this.dataset={}; this.value=''; this.textContent=''; this.disabled=false; this.hidden=false; this.isConnected=true;
-      this.classes=new Set();
+      this.classes=new Set();this.selectionStart=0;this.selectionEnd=0;
       this.classList={add:name=>this.classes.add(name),remove:name=>this.classes.delete(name),toggle:(name,on)=>on?this.classes.add(name):this.classes.delete(name)};
       for (const [,key,value] of attributes.matchAll(/data-([a-z-]+)="([^"]*)"/g)) this.dataset[key.replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=value;
       this.value=attributes.match(/\bvalue="([^"]*)"/)?.[1] || '';
@@ -34,7 +34,7 @@ function pageFixture(handlers={}) {
       this.children=[]; this.markup=value;
       for (const [,tag,attributes] of value.matchAll(/<([a-z][\w-]*)\b([^>]*)>/g)) {
         const id=attributes.match(/\bid="([^"]*)"/)?.[1] || '';
-        if (!id && tag!=='button' && tag!=='input') continue;
+        if (!id && tag!=='button' && tag!=='input' && !attributes.includes('role="dialog"')) continue;
         const child=new Element(id,tag,attributes);child.parent=this;
         if (tag==='select') {
           const body=value.split('id="'+id+'"')[1]?.split('</select>')[0] || '';
@@ -42,17 +42,31 @@ function pageFixture(handlers={}) {
         }
         this.children.push(child);if(id)nodes.set(id,child);
       }
+      const dialog=this.children.find(child=>child.attributes.includes('role="dialog"'));
+      if(dialog){dialog.children=this.children.filter(child=>child!==dialog&&child.tag!=='div');for(const child of dialog.children)child.parent=dialog;}
     }
     get innerHTML(){return this.markup || '';}
-    matches(selector){return selector[0]==='#'?this.id===selector.slice(1):selector==='[data-action]'?Boolean(this.dataset.action):selector==='[data-tab]'?Boolean(this.dataset.tab):selector==='button[type="submit"]'?this.tag==='button'&&this.attributes.includes('type="submit"'):selector==='[data-action="dialog-close"]'?this.dataset.action==='dialog-close':false;}
+    matches(selector){if(selector.includes(','))return selector.split(',').some(item=>this.matches(item.trim()));return selector[0]==='#'?this.id===selector.slice(1):selector==='[data-action]'?Boolean(this.dataset.action):selector==='[data-tab]'?Boolean(this.dataset.tab):selector==='button[type="submit"]'?this.tag==='button'&&this.attributes.includes('type="submit"'):selector==='[data-action="dialog-close"]'?this.dataset.action==='dialog-close':selector==='[role="dialog"]'?this.attributes.includes('role="dialog"'):['button','input','textarea','select','a[href]'].includes(selector)?this.tag===selector.replace('[href]',''):selector==='[tabindex]:not([tabindex="-1"])'?this.attributes.includes('tabindex="0"'):false;}
+    getAttribute(name){const prefix=name+'="',index=this.attributes.indexOf(prefix);return index<0?null:this.attributes.slice(index+prefix.length).split('"')[0];}
+    getClientRects(){return this.isConnected&&!this.hidden?[{}]:[];}
+    contains(node){return node===this||this.children.some(child=>child.contains(node))||this.attributes.includes('role="dialog"')&&this.parent?.children.includes(node); }
     closest(selector){return this.matches(selector)?this:this.parent?.closest(selector)||null;}
     querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
-    querySelectorAll(selector){return this.children.flatMap(child=>[...(child.matches(selector)?[child]:[]),...child.querySelectorAll(selector)]);}
-    focus(){this.focused=true;}
+    querySelectorAll(selector){
+      if(this.attributes.includes('role="dialog"'))return (this.children.length?this.children:this.parent?.children||[]).filter(child=>child!==this&&child.matches(selector));
+      return this.children.flatMap(child=>[...(child.matches(selector)?[child]:[]),...(!child.attributes.includes('role="dialog"')?child.querySelectorAll(selector):[])]);
+    }
+    focus(){this.focused=true;document.activeElement=this;}
+    setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;}
     click(){if(!this.disabled)return this.onclick?.({target:this,currentTarget:this});}
   }
   for(const id of ['dialog-root','browser-approval','browser-title','browser-target','browser-step','browser-description','browser-allow','browser-deny','toast','view','react-root'])nodes.set(id,new Element(id));
-  nodes.get('browser-approval').hidden=true;
+  const browserApproval=nodes.get('browser-approval'),browserDialog=new Element('browser-dialog','section','role="dialog" aria-modal="true" aria-labelledby="browser-title"');
+  browserApproval.children=[browserDialog];browserDialog.parent=browserApproval;
+  browserDialog.children=['browser-title','browser-target','browser-step','browser-description','browser-deny','browser-allow'].map(id=>nodes.get(id));
+  for(const child of browserDialog.children)child.parent=browserDialog;
+  nodes.get('browser-allow').tag=nodes.get('browser-deny').tag='button';
+  browserApproval.hidden=true;
   const tools={
     list:async()=>({tools:[{type:'builtin',name:'browser',inputSchema:{properties:{action:{enum:['newTab']}}}}]}),
     pending:async sessionId=>{pendingCalls.push(sessionId);return {approval:null};},
@@ -60,14 +74,16 @@ function pageFixture(handlers={}) {
     execute:async(name,args,options)=>{toolCalls.push({name,args,options});return {status:'success'};}
   };
   const forbidden=()=>{throw new Error('Credential storage or clipboard must not be used');};
-  const aicode={tools,invoke:async(handler,args)=>{
+  const fileWrites=[];
+  const aicode={tools,fs:{mkdir:async()=>({ok:true}),write:async(path,text)=>{fileWrites.push({path,text});return {ok:true};}},invoke:async(handler,args)=>{
     calls.push({handler,args:clone(args)});
     if(handlers[handler])return handlers[handler](args);
     if(handler==='ui.cancelLogin')return {cancelled:true};
     if(handler==='ui.openSite')return {url:site.baseUrl};
     throw new Error('Unexpected handler '+handler);
   },ui:{onBack:async callback=>{listeners.set('back',callback);}},clipboard:{read:forbidden,write:forbidden}};
-  const document={querySelector:selector=>selector.startsWith('#')?nodes.get(selector.slice(1))||null:[...nodes.values()].flatMap(node=>node.querySelectorAll(selector))[0]||null,addEventListener:(name,callback)=>listeners.set(name,callback),documentElement:{style:{setProperty(){}}}};
+  const document={activeElement:null,querySelector:selector=>selector.startsWith('#')?nodes.get(selector.slice(1))||null:[...nodes.values()].flatMap(node=>node.querySelectorAll(selector))[0]||null,addEventListener:(name,callback)=>listeners.set(name,callback),documentElement:{style:{setProperty(){}}}};
+  document.activeElement=nodes.get('view');
   const window={aicode,crypto:{randomUUID},innerHeight:800,checkinApp:{mount(){}},addEventListener(){}};
   Object.defineProperties(window,{localStorage:{get:forbidden},sessionStorage:{get:forbidden}});
   class FormData {
@@ -83,11 +99,11 @@ function pageFixture(handlers={}) {
     has(name){return this.values.has(name);}
   }
   const context=vm.createContext({window,document,URL,Date,console,FormData,confirm:text=>{confirmations.calls.push(text);return confirmations.answer;},setTimeout:(fn,delay)=>{timers.set(++timerId,{fn,delay});return timerId;},clearTimeout:id=>timers.delete(id),setInterval:forbidden,clearInterval(){}});
-  const exported=script.replace('  load();\n}());',`  globalThis.page={model,renderLoginDialog,renderAccountForm,authorizeAccount,closeDialog,showDialog,captureLogin,saveLogin,openInAiCode,authorizationFields,siteCard,accountCard,onClick,dismiss,watchBrowserApprovals,get login(){return loginDialog;}};\n}());`);
+  const exported=script.replace('  load();\n}());',`  globalThis.page={model,renderLoginDialog,renderAccountForm,renderGateway,filteredGatewayLogs,authorizeAccount,closeDialog,showDialog,captureLogin,saveLogin,openInAiCode,authorizationFields,siteCard,accountCard,onClick,dismiss,watchBrowserApprovals,get login(){return loginDialog;}};\n}());`);
   assert.notEqual(exported,script,'test harness must replace only startup');
   new vm.Script(exported,{filename:'config.html'}).runInContext(context);
   const page=context.page;page.model.state=state();
-  return {page,tools,calls,resolutions,pendingCalls,toolCalls,nodes,timers,listeners,handlers,confirmations,
+  return {page,tools,calls,resolutions,pendingCalls,toolCalls,nodes,timers,listeners,handlers,confirmations,document,fileWrites,
     open(accountId='main'){page.renderLoginDialog(page.model.state.sites[0],page.model.state.sites[0].accounts.find(item=>item.id===accountId));return page.login;},
     node:id=>nodes.get(id),
     async poll(){const entry=[...timers].find(([,timer])=>timer.delay===350||timer.delay===600);assert.ok(entry,'approval poll is scheduled');timers.delete(entry[0]);await entry[1].fn();await flush();},
@@ -95,6 +111,45 @@ function pageFixture(handlers={}) {
     typeName(value){const node=nodes.get('login-name');node.value=value;node.oninput({target:node});}
   };
 }
+
+test('dialog has an accessible name, receives initial focus, traps Tab, and restores focus',()=>{
+  const f=pageFixture(),trigger=f.node('view');
+  f.page.showDialog('Focused settings','<button id="first-action" type="button">First</button><button id="last-action" type="button">Last</button>');
+  const dialog=f.node('dialog-root').querySelector('[role="dialog"]');
+  assert.equal(dialog.getAttribute('aria-labelledby'),'plugin-dialog-title');
+  assert.match(f.node('dialog-root').innerHTML,/id="plugin-dialog-title">Focused settings/);
+  assert.equal(f.document.activeElement.getAttribute('data-action'),'dialog-close','the dialog close control receives initial focus');
+  let prevented=false;f.listeners.get('keydown')({key:'Tab',shiftKey:true,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);assert.equal(f.document.activeElement.id,'last-action');
+  prevented=false;f.listeners.get('keydown')({key:'Tab',shiftKey:false,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);assert.equal(f.document.activeElement.getAttribute('data-action'),'dialog-close');
+  f.page.closeDialog();assert.equal(f.document.activeElement,trigger);
+});
+
+test('gateway request logs filter by status and text, and export only through the metadata handler',async()=>{
+  const f=pageFixture();
+  f.page.model.state.settings={port:18947,strategy:'order',defaultSiteId:'',autoStart:false};
+  for(const item of f.page.model.state.sites[0].accounts)item.models=['gpt-safe'];
+  f.page.model.state.gateway={running:true,baseUrl:'http://127.0.0.1:18947/v1',active:0,requests:2,failed:1,usage:{totalTokens:5,reported:1},modelCount:1,lastModelMs:40,averageMs:40,recent:[
+    {requestId:'req-success',at:'2026-12-15T10:00:00Z',method:'POST',path:'/v1/chat/completions',model:'gpt-safe',status:200,ok:true,ms:40,tokens:5,inputTokens:3,outputTokens:2,siteName:'Demo',accountName:'Main'},
+    {requestId:'req-failed',at:'2026-12-15T10:01:00Z',method:'POST',path:'/v1/responses',model:'claude-fast',status:502,ok:false,ms:70,siteName:'Other',accountName:'Backup'}
+  ]};
+  f.page.renderGateway();
+  assert.match(f.node('view').innerHTML,/req-success/);
+  assert.match(f.node('view').innerHTML,/req-failed/);
+  assert.doesNotMatch(f.node('view').innerHTML,/authorization|Bearer/);
+  f.page.model.requestStatus='failed';
+  assert.deepEqual(f.page.filteredGatewayLogs(f.page.model.state.gateway.recent).map(item=>item.requestId),['req-failed']);
+  f.page.model.requestStatus='all';f.page.model.requestSearch='claude';
+  assert.deepEqual(f.page.filteredGatewayLogs(f.page.model.state.gateway.recent).map(item=>item.requestId),['req-failed']);
+  const search=f.node('request-search');search.value='claude';search.selectionStart=3;search.oninput({target:search});
+  assert.equal(f.document.activeElement.id,'request-search');
+  assert.equal(f.document.activeElement.selectionStart,3);
+  assert.match(f.node('view').innerHTML,/<details class="request-log-item"/);
+  await f.page.onClick({target:{closest:selector=>selector==='[data-tab]'?null:{dataset:{action:'export-requests'},disabled:false}}});
+  assert.equal(f.calls.at(-1).handler,'ui.exportRequests');
+  assert.equal(f.calls.at(-1).args.logs.length,1);
+});
 
 test('inline page JavaScript compiles and login entry copy preserves manual input',()=>{
   assert.ok(script);new vm.Script(script,{filename:'config.html'});
@@ -203,6 +258,7 @@ test('each matching approval requires an explicit choice; other sessions and dup
   await f.poll();assert.equal(f.node('browser-approval').hidden,true);assert.equal(f.resolutions.length,0);
   approval={id:'list',sessionId,toolName:'browser',title:'列出标签页',summary:'listTabs'};
   await f.poll();assert.equal(f.node('browser-approval').hidden,false);assert.equal(f.resolutions.length,0);
+  assert.equal(f.document.activeElement.id,'browser-deny');
   f.tools.resolve=async(id,choice)=>{f.resolutions.push({id,choice});return resolving.promise;};
   const click=f.node('browser-allow').onclick;const first=click();await click();assert.equal(f.resolutions.length,1);
   resolving.resolve({ok:true});await first;
@@ -363,7 +419,7 @@ test('Escape denies a visible approval first, then closes the import dialog',asy
   const pending=deferred();const f=pageFixture({'ui.captureLogin':()=>pending.promise});
   const work=f.page.captureLogin(f.open());await flush();const sessionId=f.calls[0].args.sessionId;
   f.tools.pending=async()=>({approval:{id:'escape',sessionId}});await f.poll();
-  f.listeners.get('keydown')({key:'Escape'});await flush();
+  f.listeners.get('keydown')({key:'Escape',preventDefault(){}});await flush();
   assert.deepEqual(f.resolutions,[{id:'escape',choice:'reject'}]);assert.ok(f.page.login);
   f.listeners.get('back')();assert.equal(f.page.login,null);
   pending.reject(new Error('cancelled'));await work;

@@ -1,0 +1,178 @@
+/* Check-in Gateway shared visual tokens and keyboard interaction states. */
+:root {
+  --cg-accent: #347a59;
+  --cg-accent-strong: #276747;
+  --cg-accent-soft: #e8f3eb;
+  --cg-good: #2f7955;
+  --cg-warning: #956820;
+  --cg-danger: #a34546;
+  --cg-ink: #26382f;
+  --cg-muted: #637469;
+  --cg-line: rgba(62, 104, 77, .16);
+  --cg-surface: rgba(255, 255, 255, .76);
+  --cg-surface-raised: rgba(255, 255, 255, .92);
+  --cg-backdrop: rgba(28, 45, 35, .30);
+  --cg-radius-card: 18px;
+  --cg-radius-control: 11px;
+  --cg-radius-sheet: 22px;
+  --cg-shadow-card: 0 8px 24px rgba(40, 72, 50, .055);
+  --cg-shadow-sheet: 0 24px 72px rgba(24, 47, 31, .20);
+  --cg-ease-standard: cubic-bezier(.2, .75, .25, 1);
+  --cg-duration-fast: 150ms;
+  --cg-duration-standard: 220ms;
+}
+
+:where(button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--cg-accent, #347a59) 44%, transparent);
+  outline-offset: 2px;
+}
+:where(button, input, textarea, select) { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .gateway-config .dialog-back:not([hidden]) .dialog,
+  .gateway-config #browser-approval:not([hidden]) [role="dialog"] {
+    animation: cg-sheet-in var(--cg-duration-standard) var(--cg-ease-standard) both;
+  }
+  @keyframes cg-sheet-in {
+    from { opacity: 0; transform: translateY(9px) scale(.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cg-accent: #88c69d;
+    --cg-accent-strong: #a5dbb5;
+    --cg-accent-soft: rgba(92, 145, 105, .19);
+    --cg-good: #8fd0a3;
+    --cg-warning: #e5bd74;
+    --cg-danger: #ee9b96;
+    --cg-ink: #e7eee9;
+    --cg-muted: #afc0b4;
+    --cg-line: rgba(166, 200, 175, .17);
+    --cg-surface: rgba(22, 35, 27, .86);
+    --cg-surface-raised: rgba(26, 42, 32, .96);
+    --cg-backdrop: rgba(0, 0, 0, .48);
+    --cg-shadow-card: 0 8px 24px rgba(0, 0, 0, .18);
+    --cg-shadow-sheet: 0 24px 72px rgba(0, 0, 0, .40);
+  }
+}
+
+/* Config dashboard. Surfaces stay opaque enough for legible controls and account data. */
+.gateway-config .page { max-width: 1120px; padding-top: 20px; }
+.gateway-config .stat,
+.gateway-config .panel,
+.gateway-config .site {
+  border-color: var(--cg-line);
+  border-radius: var(--cg-radius-card);
+  background: var(--cg-surface);
+  box-shadow: var(--cg-shadow-card);
+}
+.gateway-config .site {
+  padding: 14px;
+  transition: border-color var(--cg-duration-fast), box-shadow var(--cg-duration-fast), transform var(--cg-duration-fast);
+}
+.gateway-config .site-head,
+.gateway-config .account-head { gap: 12px; }
+.gateway-config .site-list { gap: 12px; }
+.gateway-config .section-title { margin-top: 16px; margin-bottom: 8px; }
+.gateway-config .nav.glass-nav {
+  border-color: var(--cg-line);
+  background: color-mix(in srgb, var(--cg-surface-raised) 92%, transparent);
+  box-shadow: 0 8px 22px rgba(40, 72, 50, .08);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+.gateway-config .nav .tab {
+  position: relative;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  color: var(--cg-muted);
+  font-weight: 560;
+  transition: color var(--cg-duration-fast), background var(--cg-duration-fast), transform var(--cg-duration-fast);
+}
+.gateway-config .nav .tab.active {
+  background: var(--cg-accent-soft);
+  color: var(--cg-accent-strong);
+  box-shadow: inset 0 0 0 1px var(--cg-line);
+}
+.gateway-config .nav .tab:active { transform: scale(.975); }
+.gateway-config .btn {
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: var(--cg-radius-control);
+  transition: color var(--cg-duration-fast), background var(--cg-duration-fast), border-color var(--cg-duration-fast), box-shadow var(--cg-duration-fast), transform var(--cg-duration-fast);
+}
+.gateway-config .btn.small { min-height: 36px; padding: 6px 10px; }
+.gateway-config .btn.icon { width: 40px; min-width: 40px; min-height: 40px; }
+.gateway-config .btn.primary { background: var(--cg-accent-strong); border-color: var(--cg-accent-strong); }
+.gateway-config .btn.soft { background: var(--cg-accent-soft); border-color: var(--cg-line); color: var(--cg-accent-strong); }
+.gateway-config .btn:active:not(:disabled) { transform: scale(.98); }
+.gateway-config .field input,
+.gateway-config .field textarea,
+.gateway-config .field select,
+.gateway-config .control {
+  border-color: var(--cg-line);
+  border-radius: var(--cg-radius-control);
+  transition: border-color var(--cg-duration-fast), box-shadow var(--cg-duration-fast), background var(--cg-duration-fast);
+}
+.gateway-config .field input:focus,
+.gateway-config .field textarea:focus,
+.gateway-config .field select:focus {
+  border-color: var(--cg-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cg-accent) 18%, transparent);
+}
+.gateway-config .badge { border-color: var(--cg-line); border-radius: 99px; }
+.gateway-config .badge.good { color: var(--cg-good); border-color: color-mix(in srgb, var(--cg-good) 35%, var(--cg-line)); }
+.gateway-config .badge.warn { color: var(--cg-warning); }
+.gateway-config .badge.fail,
+.gateway-config .btn.danger,
+.gateway-config .action-error { color: var(--cg-danger); }
+.gateway-config .empty { border-color: var(--cg-line); border-radius: var(--cg-radius-card); }
+.gateway-config .auth-box { border-color: var(--cg-line); border-radius: var(--cg-radius-card); background: var(--cg-accent-soft); }
+.gateway-config .dialog-back,
+.gateway-config #browser-approval {
+  background: var(--cg-backdrop);
+  -webkit-backdrop-filter: blur(10px) saturate(115%);
+  backdrop-filter: blur(10px) saturate(115%);
+}
+.gateway-config .dialog,
+.gateway-config #browser-approval .panel {
+  border: 1px solid var(--cg-line);
+  border-radius: var(--cg-radius-sheet);
+  background: var(--cg-surface-raised);
+  box-shadow: var(--cg-shadow-sheet);
+}
+.gateway-config #browser-approval .panel { width: min(100%, 430px); max-height: min(100%, 620px); overflow: auto; }
+.gateway-config .dialog .form-end { background: color-mix(in srgb, var(--cg-surface-raised) 94%, transparent); border-color: var(--cg-line); }
+.gateway-config .toast { border: 1px solid rgba(255, 255, 255, .12); }
+.gateway-config .request-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(145px, .35fr); gap: 10px; margin: 10px 0; }
+.gateway-config .request-filters .field { min-width: 0; }
+.gateway-config .request-log-item { border-top: 1px solid var(--cg-line); }
+.gateway-config .request-log-item:last-child { border-bottom: 1px solid var(--cg-line); }
+.gateway-config .request-log-item summary { list-style: none; cursor: pointer; }
+.gateway-config .request-log-item summary::-webkit-details-marker { display: none; }
+.gateway-config .request-expand { color: var(--cg-muted); transition: transform var(--cg-duration-fast); }
+.gateway-config .request-log-item[open] .request-expand { transform: rotate(180deg); }
+.gateway-config .request-log-detail { display: grid; gap: 7px; padding: 0 8px 12px; }
+.gateway-config .request-log-detail > div { display: grid; grid-template-columns: 95px minmax(0, 1fr) auto; align-items: center; gap: 8px; color: var(--cg-muted); font-size: 11px; }
+.gateway-config .request-log-detail code { min-width: 0; overflow-wrap: anywhere; color: var(--cg-ink); font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+@media (hover: hover) and (pointer: fine) {
+  .gateway-config .site:hover { border-color: color-mix(in srgb, var(--cg-accent) 28%, var(--cg-line)); box-shadow: 0 12px 28px rgba(40, 72, 50, .09); }
+  .gateway-config .btn:hover:not(:disabled) { box-shadow: 0 4px 12px rgba(40, 72, 50, .07); }
+}
+@media (prefers-color-scheme: dark) {
+  .gateway-config .btn.primary { color: #10251a; }
+}
+@media (max-width: 560px) {
+  .gateway-config .page { padding-top: 14px; }
+  .gateway-config .site { padding: 12px; }
+  .gateway-config .nav.glass-nav { background: color-mix(in srgb, var(--cg-surface-raised) 94%, transparent); }
+  .gateway-config .dialog-back { align-items: flex-end; padding: 0; }
+  .gateway-config .dialog { border-radius: var(--cg-radius-sheet) var(--cg-radius-sheet) 0 0; }
+  .gateway-config .request-filters { grid-template-columns: minmax(0, 1fr) 125px; gap: 7px; }
+  .gateway-config .request-log-detail > div { grid-template-columns: 72px minmax(0, 1fr); }
+  .gateway-config .request-log-detail .btn { grid-column: 2; justify-self: start; }
+}

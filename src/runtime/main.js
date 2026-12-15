@@ -5,6 +5,9 @@ const readline = require('node:readline');
 const { createRelay } = require('./relay');
 const { backupHandlers } = require('./webdav');
 const { readBrowserLogin, loginTimeLeft, withinLoginBudget } = require('./browser-login');
+const { anthropicHeaders, anthropicToChat, anthropicToChatRequest, chatToAnthropic, chatToAnthropicResponse, responsesToChatRequest } = require('./protocols');
+const { trimChatInput, trimResponsesInput } = require('./context');
+const keyPool = require('./key-pool');
 let relay;
 let strategy = 'order';
 
@@ -99,7 +102,7 @@ function isRecord(value) {
 
 function normalizeSite(input) {
   if (!isRecord(input)) throw new Error('站点配置必须是对象');
-  const site = Object.fromEntries(['id','name','baseUrl','family','enabled','accounts','loginUrl','profilePath','checkinStatusPath','checkinPath','checkinMethod','checkinBody','modelsBase','createdAt'].map(key => [key, input[key]]));
+  const site = Object.fromEntries(['id','name','baseUrl','family','enabled','accounts','loginUrl','profilePath','checkinStatusPath','checkinPath','checkinMethod','checkinBody','modelsBase','createdAt','upstreamProtocol','clientProfile','allowCrossProviderFallback','retryServerErrors','contextPolicy','keyStrategy','modelKeys','modelKeyHealth'].map(key => [key, input[key]]));
   if (typeof site.id !== 'string' || !/^[\w-]{1,80}$/.test(site.id)) throw new Error('站点标识无效');
   site.name = text(site.name, '站点名称', 100);
   let parsed;
@@ -116,6 +119,14 @@ function normalizeSite(input) {
   site.enabled = site.enabled !== false;
   site.accounts = Array.isArray(site.accounts) ? site.accounts.map(normalizeAccount) : [];
   if (site.accounts.length > 20) throw new Error('每站最多 20 个账号');
+  site.upstreamProtocol = ['auto','openai','responses','anthropic'].includes(site.upstreamProtocol) ? site.upstreamProtocol || 'auto' : 'auto';
+  site.clientProfile = ['native','codex','claude'].includes(site.clientProfile) ? site.clientProfile || 'native' : 'native';
+  site.allowCrossProviderFallback = site.allowCrossProviderFallback === true;
+  site.retryServerErrors = site.retryServerErrors === true;
+  site.keyStrategy = ['order','round','priority','weighted','latency'].includes(site.keyStrategy) ? site.keyStrategy || 'priority' : 'priority';
+  site.contextPolicy = normalizeContextPolicy(site.contextPolicy);
+  site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&account.modelKeySaved):true);
+  site.modelKeyHealth = normalizeKeyHealth(site.modelKeyHealth);
   site.loginUrl = site.loginUrl ? normalizeSitePageUrl(site.loginUrl, site.baseUrl) : `${new URL(site.baseUrl).origin}/`;
   site.profilePath = site.profilePath ? normalizeSameOriginPath(site.profilePath) : (site.family === 'sub2api' ? '/api/v1/auth/me' : '/api/user/self');
   site.checkinStatusPath = site.checkinStatusPath ? normalizeSameOriginPath(site.checkinStatusPath) : '';
@@ -139,6 +150,22 @@ function normalizeSite(input) {
   return site;
 }
 
+function normalizeContextPolicy(input) {
+  const value = isRecord(input) ? input : {};
+  return {enabled:value.enabled===true,maxInputTokens:Number.isSafeInteger(value.maxInputTokens)&&value.maxInputTokens>=256?Math.min(value.maxInputTokens,200000):0,
+    keepRecent:Number.isSafeInteger(value.keepRecent)?Math.max(1,Math.min(value.keepRecent,100)):8,
+    maxToolResultChars:Number.isSafeInteger(value.maxToolResultChars)?Math.max(256,Math.min(value.maxToolResultChars,100000)):12000};
+}
+
+function normalizeKeyHealth(input) {
+  const value = isRecord(input) ? input : {};
+  const daily = isRecord(value.daily) ? value.daily : {};
+  return {daily:Object.fromEntries(Object.entries(daily).filter(([key])=>key.length===10&&key[4]==='-'&&key[7]==='-').slice(-30).map(([key,item])=>[key,
+    {requests:Number.isSafeInteger(item?.requests)?Math.max(0,item.requests):0,success:Number.isSafeInteger(item?.success)?Math.max(0,item.success):0,
+      failed:Number.isSafeInteger(item?.failed)?Math.max(0,item.failed):0,inputTokens:Number.isSafeInteger(item?.inputTokens)?Math.max(0,item.inputTokens):0,
+      outputTokens:Number.isSafeInteger(item?.outputTokens)?Math.max(0,item.outputTokens):0,totalTokens:Number.isSafeInteger(item?.totalTokens)?Math.max(0,item.totalTokens):0}]))};
+}
+
 function normalizeAccount(input) {
   if (!isRecord(input)) throw new Error('账号配置必须是对象');
   if (typeof input.id !== 'string' || !/^[\w-]{1,80}$/.test(input.id)) throw new Error('账号标识无效');
@@ -149,6 +176,7 @@ function normalizeAccount(input) {
     authType: input.authType === 'cookie' ? 'cookie' : 'bearer',
     credentialSaved: input.credentialSaved === true,
     modelKeySaved: input.modelKeySaved === true,
+    modelKeyId: typeof input.modelKeyId==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(input.modelKeyId)?input.modelKeyId:'',
     routed: input.routed === true && input.modelKeySaved === true,
     latencyMs: finite(input.generationLatencyMs),
     catalogLatencyMs: finite(input.catalogLatencyMs ?? input.latencyMs),
@@ -252,7 +280,7 @@ function emptyState() {
     version: 1,
     sites: [],
     ledger: [],
-    settings: { port: GATEWAY_PORT, strategy: 'order', defaultSiteId: '', autoStart: false, autoCheckin: false, dailyTime: '08:00', notification: false, lastRunDate: '', lastRunAt: 0, lastRunStatus: 'never' },
+    settings: { port: GATEWAY_PORT, strategy: 'order', defaultSiteId: '', autoStart: false, autoCheckin: false, dailyTime: '08:00', notification: false, lastRunDate: '', lastRunAt: 0, lastRunStatus: 'never', allowCrossProviderFallback: false, retryServerErrors: false },
     updatedAt: Date.now()
   };
 }
@@ -281,6 +309,8 @@ function validateState(input) {
     if (['order', 'round', 'latency'].includes(input.settings.strategy)) state.settings.strategy = input.settings.strategy;
     state.settings.defaultSiteId = typeof input.settings.defaultSiteId === 'string' && state.sites.some(site => site.id === input.settings.defaultSiteId) ? input.settings.defaultSiteId : '';
     state.settings.autoStart = input.settings.autoStart === true;
+    state.settings.allowCrossProviderFallback = input.settings.allowCrossProviderFallback === true;
+    state.settings.retryServerErrors = input.settings.retryServerErrors === true;
     state.settings.autoCheckin = input.settings.autoCheckin === true;
     state.settings.dailyTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(input.settings.dailyTime || '') ? input.settings.dailyTime : '08:00';
     state.settings.notification = input.settings.notification === true;
@@ -576,8 +606,13 @@ function authHeaders(account) {
   const result = {};
   const credential = account._credential;
   if (account.authType === 'none') return result;
-  if (account.authType === 'cookie') result.Cookie = credential;
+  if (account._protocol === 'anthropic') {
+    result['x-api-key'] = credential;
+    result['anthropic-version'] = '2023-06-01';
+  } else if (account.authType === 'cookie') result.Cookie = credential;
   else result.Authorization = /^Bearer\s/i.test(credential) ? credential : `Bearer ${credential}`;
+  if (account._clientProfile === 'codex') { result['User-Agent']='codex_cli_rs/0.169.0'; result.originator='codex_cli_rs'; }
+  else if (account._clientProfile === 'claude') { result['User-Agent']='claude-cli/2.1.221 (external, cli)'; result['x-app']='cli'; }
   return result;
 }
 
@@ -813,14 +848,35 @@ function gatewayStatus() {
     usage:{reported:0, totalTokens:null, inputTokens:null, outputTokens:null}};
 }
 
+function keyPoolSummary(state) {
+  const now = Date.now();
+  const day = today();
+  const sites = state.settings.defaultSiteId ? state.sites.filter(site => site.id === state.settings.defaultSiteId) : state.sites;
+  const keys = sites.flatMap(site => (site.modelKeys || []).map(key => ({ ...key, siteId: site.id, siteName: site.name })));
+  const active = keys.filter(key => key.enabled && key.routed && !key.invalid && key.cooldownUntil <= now);
+  const cooling = keys.filter(key => key.enabled && key.routed && !key.invalid && key.cooldownUntil > now);
+  const invalid = keys.filter(key => key.invalid);
+  const bySite = keys.map(key => ({ siteId: key.siteId, siteName: key.siteName, label: key.label, keyId: key.id,
+    status: key.invalid ? 'invalid' : key.cooldownUntil > now ? 'cooling' : key.enabled && key.routed ? 'active' : 'disabled',
+    models: key.models?.length || 0, lastLatencyMs: key.stats?.lastLatencyMs, lastErrorType: key.stats?.lastErrorType || '' }));
+  const todayStats = keys.reduce((sum, key) => {
+    const bucket = key.modelKeyHealth?.daily?.[day] || { success: 0, failed: 0, requests: 0, totalTokens: 0 };
+    return { success: sum.success + (bucket.success||0), failed: sum.failed + (bucket.failed||0), requests: sum.requests + (bucket.requests||0), totalTokens: sum.totalTokens + (bucket.totalTokens||0) };
+  }, { success: 0, failed: 0, requests: 0, totalTokens: 0 });
+  return { active: active.length, cooling: cooling.length, invalid: invalid.length, total: keys.length, bySite, todayStats };
+}
+
 function publicState(state) {
   const sites = state.sites.map(site => ({
     id: site.id, name: site.name, baseUrl: site.baseUrl, family: site.family, enabled: site.enabled,
     loginUrl: site.loginUrl, profilePath: site.profilePath, checkinStatusPath: site.checkinStatusPath,
     checkinPath: site.checkinPath, checkinMethod: site.checkinMethod, modelsBase: site.modelsBase,
+    upstreamProtocol:site.upstreamProtocol, clientProfile:site.clientProfile, allowCrossProviderFallback:site.allowCrossProviderFallback,
+    retryServerErrors:site.retryServerErrors, keyStrategy:site.keyStrategy, contextPolicy:site.contextPolicy,
+    modelKeyHealth:site.modelKeyHealth, modelKeys:site.modelKeys.map(({secretRef,...key})=>({...key})),
     accounts: site.accounts.map(account => ({
       id: account.id, name: account.name, userId: account.userId, authType: account.authType,
-      credentialSaved: account.credentialSaved, modelKeySaved: account.modelKeySaved, routed: account.routed,
+      credentialSaved: account.credentialSaved, modelKeySaved: account.modelKeySaved, modelKeyId:account.modelKeyId, routed: account.routed,
       latencyMs: account.generationLatencyMs ?? account.latencyMs, catalogLatencyMs: account.catalogLatencyMs,
       generationLatencyMs: account.generationLatencyMs, enabled: account.enabled, checkedDate: account.checkedDate,
       lastBalance: account.lastBalance, totalIncome: account.totalIncome, balanceUpdatedAt: account.balanceUpdatedAt,
@@ -829,7 +885,7 @@ function publicState(state) {
   }));
   return {
     version: state.version, sites, ledger: state.ledger,
-    gateway: gatewayStatus(), today: today(),
+    gateway: gatewayStatus(), today: today(), keyPool: keyPoolSummary(state),
     settings: state.settings, updatedAt: state.updatedAt,
     diagnostics: {pluginVersion:PLUGIN_VERSION, buildTime:BUILD_TIME, sourceHash:SOURCE_HASH},
     totals: {
@@ -925,11 +981,12 @@ async function fetchModels(options = {}) {
   if (options.siteId && !state.sites.some(site => site.id === options.siteId)) throw new Error('找不到指定站点');
   const output = [];
   for (const site of state.sites.filter(site => site.enabled && (!options.siteId || site.id === options.siteId))) {
-    for (const source of site.accounts.filter(account => account.enabled && (account.credentialSaved || account.modelKeySaved) && (!options.accountId || account.id === options.accountId))) {
+    const selectedKeys = site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&(!options.accountId||key.ownerAccountId===options.accountId||key.legacyAccountId===options.accountId));
+    for (const keyInfo of selectedKeys) {
       try {
-        const account = await modelAccount(site, source);
+        const account = {_credential:await loadCredential(keyInfo.secretRef),authType:keyInfo.protocol==='anthropic'?'none':'bearer',_protocol:keyInfo.protocol,_clientProfile:keyInfo.clientProfile};
         const start = Date.now();
-        const response = await requestJson(site, account, modelUrl(site), { method: 'GET' });
+        const response = await requestJson(site, account, keyInfo.protocol==='anthropic'?`${site.modelsBase}/models`:modelUrl(site), { method: 'GET' });
         if (!response.ok || !isRecord(response.json) && !Array.isArray(response.json)) throw apiError(response, '模型列表请求失败');
         const data = response.json.data ?? response.json.models ?? response.json;
         if (!Array.isArray(data) || response.json.success === false) throw new Error('未返回有效模型列表，请检查模型密钥及接口地址');
@@ -937,12 +994,12 @@ async function fetchModels(options = {}) {
           .filter(name => typeof name === 'string' && name.trim() && name.length <= 200))].slice(0, 100);
         const latencyMs = Date.now() - start;
         await withState(next => {
-          const target = findAccount(next, site.id, source.id);
-          if (target.vaultRef !== source.vaultRef) throw new Error('账号已更改，请重新拉取');
-          Object.assign(target, {models: names, catalogLatencyMs: latencyMs, latencyMs: target.generationLatencyMs});
+          const target = next.sites.find(item=>item.id===site.id)?.modelKeys.find(item=>item.id===keyInfo.id);
+          if (!target) throw new Error('模型 Key 已更改，请重新拉取');
+          Object.assign(target, {models:names, stats:{...target.stats,lastLatencyMs:latencyMs}, cooldownUntil:0, invalid:false});
         });
-        output.push({ site: site.name, account: source.name, status: 'ok', models: names });
-      } catch (error) { output.push({ site: site.name, account: source.name, status: 'error', message: safeError(error) }); }
+        output.push({ site: site.name, account: keyInfo.label, status: 'ok', models: names });
+      } catch (error) { output.push({ site: site.name, account: keyInfo.label, status: 'error', message: safeError(error) }); }
     }
   }
   await syncProviderOrLog();
@@ -1058,6 +1115,70 @@ function startScheduler() {
   scheduleTimer = setInterval(() => scheduleTick().catch(error => process.stderr.write(`[checkin-gateway] scheduler: ${safeError(error)}\n`)), 30_000);
   scheduleTimer.unref();
   scheduleTick().catch(error => process.stderr.write(`[checkin-gateway] scheduler: ${safeError(error)}\n`));
+}
+
+async function saveModelKey(params) {
+  const siteId=text(params.siteId,'站点',80);
+  const input=params.modelKey;
+  if(!isRecord(input))throw new Error('模型 Key 配置无效');
+  const id=typeof input.id==='string'&&input.id?input.id:randomId();
+  const raw=typeof params.apiKey==='string'?params.apiKey.trim():'';
+  const snapshot=findSite(await readState(),siteId);
+  const existing=snapshot.modelKeys.find(item=>item.id===id);
+  if(!raw&&!existing)throw new Error('请填写模型 API Key');
+  if(raw)validateCredential(raw);
+  if(existing?.legacy)throw new Error('旧账号模型 Key 请在账号设置中更新，避免中断旧配置');
+  const secretRef=existing?.secretRef||`provider.${siteId}.${id}`;
+  let staged=false;
+  try{
+    if(raw){await saveCredential(secretRef,raw);staged=true;}
+    const result=await withState(state=>{
+      const site=findSite(state,siteId);
+      if(site.modelKeys.some(item=>item.id!==id&&item.label===input.label&&input.label))throw new Error('该站点已存在同名模型 Key');
+      const key=keyPool.normalizeSiteKeys({...site,modelKeys:site.modelKeys.filter(item=>item.id!==id).concat([{...existing,...input,id,secretRef,legacy:false,routed:true,enabled:input.enabled!==false,models:Array.isArray(input.models)?input.models:existing?.models||[]}])},site.accounts).find(item=>item.id===id);
+      if(!key)throw new Error('模型 Key 无法保存');
+      site.modelKeys=site.modelKeys.filter(item=>item.id!==id).concat([key]);
+      return uiPublicState(state);
+    });
+    await syncProviderOrLog();
+    return result;
+  }catch(error){if(staged&&!existing)await deleteCredential(secretRef).catch(()=>{});throw error;}
+}
+
+async function deleteModelKey(params) {
+  const siteId=text(params.siteId,'站点',80), id=text(params.keyId,'Key',80);
+  const removed=await withState(state=>{
+    const site=findSite(state,siteId), key=site.modelKeys.find(item=>item.id===id);
+    if(!key)throw new Error('找不到模型 Key');
+    if(key.legacy)throw new Error('旧账号模型 Key 应在账号设置中清理');
+    site.modelKeys=site.modelKeys.filter(item=>item.id!==id);
+    return {public:uiPublicState(state),secretRef:key.secretRef};
+  });
+  if(removed.secretRef)await deleteCredential(removed.secretRef).catch(()=>{});
+  await syncProviderOrLog();
+  return removed.public;
+}
+
+async function updateSiteOptions(params) {
+  const siteId = text(params.siteId, '站点', 80);
+  const options = params.options;
+  if (!isRecord(options)) throw new Error('站点选项无效');
+  return withState(state => {
+    const site = findSite(state, siteId);
+    const patch = {};
+    for (const key of ['upstreamProtocol','clientProfile','allowCrossProviderFallback','retryServerErrors','keyStrategy','contextPolicy']) {
+      if (options[key] !== undefined) patch[key] = options[key];
+    }
+    Object.assign(site, patch);
+    site.upstreamProtocol = ['auto','openai','responses','anthropic'].includes(site.upstreamProtocol) ? site.upstreamProtocol || 'auto' : 'auto';
+    site.clientProfile = ['native','codex','claude'].includes(site.clientProfile) ? site.clientProfile || 'native' : 'native';
+    site.allowCrossProviderFallback = site.allowCrossProviderFallback === true;
+    site.retryServerErrors = site.retryServerErrors === true;
+    site.keyStrategy = ['order','round','priority','weighted','latency'].includes(site.keyStrategy) ? site.keyStrategy || 'priority' : 'priority';
+    site.contextPolicy = normalizeContextPolicy(site.contextPolicy);
+    site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&account.modelKeySaved):true);
+    return uiPublicState(state);
+  });
 }
 
 async function saveSite(params) {
@@ -1366,6 +1487,44 @@ function decryptBackup(value, passphrase) {
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
 }
 
+function csvCell(value) {
+  let text = String(value ?? '');
+  if (/^[\s]*[=+@-]/.test(text)) text = "'" + text;
+  return '"' + text.replace(/"/g, '""') + '"';
+}
+
+async function exportRequests(params) {
+  if (!Array.isArray(params.logs) || params.logs.length < 1 || params.logs.length > 30) throw new Error('请求记录数量无效');
+  const columns = [['时间','at'],['Request ID','requestId'],['状态','ok'],['HTTP 状态码','status'],['耗时 ms','ms'],['模型','model'],['方法','method'],['接口','path'],['站点','siteName'],['账号','accountName'],['输入 Token','inputTokens'],['输出 Token','outputTokens'],['总 Token','tokens']];
+  const logs = params.logs.map(item => {
+    if (!isRecord(item) || typeof item.ok !== 'boolean') throw new Error('请求记录格式无效');
+    const stringField = (key, max) => {
+      const value = item[key] ?? '';
+      if (typeof value !== 'string' || value.length > max || /[\r\n\x00]/.test(value)) throw new Error('请求记录格式无效');
+      return value;
+    };
+    const numberField = (key, max = Number.MAX_SAFE_INTEGER) => {
+      const value = item[key];
+      if (value == null) return null;
+      if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new Error('请求记录格式无效');
+      return value;
+    };
+    const at = stringField('at', 40);
+    if (!Number.isFinite(Date.parse(at))) throw new Error('请求记录格式无效');
+    const requestId = stringField('requestId', 36);
+    const method = stringField('method', 4);
+    const path = stringField('path', 32);
+    if (!/^[0-9a-f-]{36}$/i.test(requestId) || !['GET','POST'].includes(method) || !['/v1/models','/v1/chat/completions','/v1/responses','/other'].includes(path)) throw new Error('请求记录格式无效');
+    return {at,requestId,ok:item.ok,status:numberField('status',599),ms:numberField('ms'),model:stringField('model',200),method,path,siteName:stringField('siteName',100),accountName:stringField('accountName',100),inputTokens:numberField('inputTokens'),outputTokens:numberField('outputTokens'),tokens:numberField('tokens')};
+  });
+  const content = '\uFEFF' + [columns.map(([name]) => csvCell(name)).join(','), ...logs.map(item => columns.map(([,key]) => csvCell(key === 'ok' ? item.ok ? '成功' : '失败' : item[key])).join(','))].join('\r\n');
+  const name = `checkin-gateway-requests-${new Date().toISOString().slice(0,10)}.csv`;
+  await hostCall('host.fs.mkdir', {path:'data://exports'});
+  const saved = await hostCall('host.fs.write', {path:`data://exports/${name}`,content});
+  if (saved?.ok === false) throw new Error('请求日志文件保存失败');
+  return {name,count:logs.length,path:`data://exports/${name}`};
+}
+
 async function exportBackup(params) {
   const state = await readState();
   const backup = { format: 'checkin-gateway-backup', version: 1, exportedAt: new Date().toISOString(), state };
@@ -1459,24 +1618,31 @@ const toolHandlers = {
     if (!['status','start','stop'].includes(params.action)) throw new Error('AI 工具仅支持 status、start、stop；密钥复制、重置和网关设置只能在管理页面执行');
     const state = await gateway(params);
     const sites = state.settings.defaultSiteId ? state.sites.filter(site => site.id === state.settings.defaultSiteId) : state.sites;
-    const eligible = sites.flatMap(site => site.accounts.filter(account => account.enabled && account.routed && account.modelKeySaved && account.models.length));
+    const eligible = sites.flatMap(site => site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid));
     return {gateway:state.gateway, routes:eligible.length,
-      models:new Set(eligible.flatMap(account => account.models)).size};
+      models:new Set(eligible.flatMap(key => key.models)).size};
   }
 };
 
 async function routes() {
   const state = await readState();
   const list = [];
-  for (const site of state.sites) for (const account of site.accounts) {
+  for (const site of state.sites) {
     if (state.settings.defaultSiteId && site.id !== state.settings.defaultSiteId) continue;
-    if (!site.enabled || !account.enabled || !account.routed || !account.modelKeySaved || !account.models.length) continue;
-    const base = site.modelsBase.replace(/\/models$/, '');
+    if (!site.enabled) continue;
+    const base = site.modelsBase.endsWith('/models') ? site.modelsBase.slice(0, -7) : site.modelsBase;
     if (!base.startsWith('https://') || !base.endsWith('/v1')) continue;
-    try {
-      const key = await loadCredential(vaultId(site, account) + '.models');
-      list.push({ siteId:site.id, accountId:account.id, base, key, models:account.models, generationLatencyMs:account.generationLatencyMs, latencyMs:account.generationLatencyMs ?? Infinity });
-    } catch { /* Skip unavailable account vaults. */ }
+    for (const keyInfo of site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&key.cooldownUntil<=Date.now()&&(!key.ownerAccountId||site.accounts.some(account=>account.id===key.ownerAccountId&&account.enabled)))) {
+      try {
+        const key = await loadCredential(keyInfo.secretRef);
+        const targetAccount=site.accounts.find(account=>account.id===keyInfo.ownerAccountId||account.id===keyInfo.legacyAccountId);
+        list.push({siteId:site.id,providerId:site.id,accountId:keyInfo.ownerAccountId||keyInfo.legacyAccountId||keyInfo.id,siteName:site.name,accountName:keyInfo.label||site.name,
+          keyId:keyInfo.id,keyLabel:keyInfo.label,base,key,models:keyInfo.models.length?keyInfo.models:targetAccount?.models||[],
+          generationLatencyMs:keyInfo.stats.lastLatencyMs,latencyMs:keyInfo.stats.lastLatencyMs??Infinity,protocol:keyInfo.protocol||site.upstreamProtocol,
+          clientProfile:keyInfo.clientProfile||site.clientProfile,strategy:keyInfo.strategy||site.keyStrategy,weight:keyInfo.weight,priority:keyInfo.priority,
+          cooldownUntil:keyInfo.cooldownUntil,contextPolicy:site.contextPolicy,retryServerErrors:site.retryServerErrors,allowCrossProviderFallback:site.allowCrossProviderFallback});
+      } catch { /* Skip missing secrets. */ }
+    }
   }
   return list;
 }
@@ -1538,8 +1704,42 @@ async function gateway(params) {
             if (!succeeded || !route?.siteId || !route?.accountId) return;
             await withState(state => {
               const account = findAccount(state, route.siteId, route.accountId);
-              account.generationLatencyMs = elapsedMs;
-              account.latencyMs = elapsedMs;
+              if (account) { account.generationLatencyMs = elapsedMs; account.latencyMs = elapsedMs; }
+            });
+          },
+          onKeyResult: async (route, result) => {
+            if (!route?.siteId || !route?.keyId) return;
+            const now = Date.now();
+            const day = today();
+            await withState(state => {
+              const site = state.sites.find(site => site.id === route.siteId);
+              if (!site) return;
+              const key = site.modelKeys.find(key => key.id === route.keyId);
+              if (!key) return;
+              const classification = result.classification || { kind: result.ok ? 'ok' : 'nonretryable', invalid: false };
+              if (result.ok) {
+                key.stats.success = (key.stats.success || 0) + 1;
+                key.stats.lastLatencyMs = Number.isFinite(result.latencyMs) ? result.latencyMs : key.stats.lastLatencyMs;
+                key.stats.lastUsedAt = now;
+                if (result.usage) {
+                  const inc = (field, value) => { if (Number.isFinite(value)) key.stats[field] = (key.stats[field] || 0) + value; };
+                  inc('inputTokens', result.usage.inputTokens);
+                  inc('outputTokens', result.usage.outputTokens);
+                  inc('totalTokens', result.usage.totalTokens);
+                }
+                if (key.failureCount > 0) { key.failureCount = 0; key.cooldownUntil = 0; }
+              } else {
+                key.stats.failed = (key.stats.failed || 0) + 1;
+                key.stats.lastErrorType = classification.kind;
+                key.stats.lastUsedAt = now;
+                if (classification.invalid) { key.invalid = true; key.disabledReason = 'upstream 401'; key.cooldownUntil = 0; key.failureCount = (key.failureCount || 0) + 1; }
+                else if (classification.cooldownUntil) { key.cooldownUntil = classification.cooldownUntil; key.failureCount = (key.failureCount || 0) + 1; }
+              }
+              site.modelKeyHealth = { daily: site.modelKeyHealth?.daily || {} };
+              const bucket = site.modelKeyHealth.daily[day] || { success: 0, failed: 0, requests: 0, totalTokens: 0 };
+              bucket.requests = (bucket.requests || 0) + 1;
+              if (result.ok) bucket.success = (bucket.success || 0) + 1; else bucket.failed = (bucket.failed || 0) + 1;
+              site.modelKeyHealth.daily[day] = bucket;
             });
           }
         });
@@ -1597,6 +1797,7 @@ async function pocket() {
   const eligible = accounts.filter(a => a.credentialSaved);
   const known = accounts.filter(a => Number.isFinite(a.lastBalance));
   const gateway = gatewayStatus();
+  const keyPool = keyPoolSummary(state);
   return {
     checked:eligible.filter(a => a.checkedDate === day).length, eligible:eligible.length,
     attention:eligible.filter(a => a.lastError && a.checkedDate !== day).length,
@@ -1604,7 +1805,8 @@ async function pocket() {
     balanceKnown:known.length, accounts:accounts.length,
     balanceUpdatedAt:known.length && known.every(a => a.balanceUpdatedAt > 0) ? Math.min(...known.map(a => a.balanceUpdatedAt)) : null,
     rewardsToday:state.ledger.filter(item => item.date === day).reduce((sum, item) => sum + item.reward, 0),
-    busy:startedCheckins.size > 0, checkinProgress:checkinProgress ? {...checkinProgress} : null, ...gateway, recent:gateway.recent.slice(0, 8)
+    busy:startedCheckins.size > 0, checkinProgress:checkinProgress ? {...checkinProgress} : null, ...gateway, keyPool,
+    recent:gateway.recent.slice(0, 8)
   };
 }
 
@@ -1651,7 +1853,10 @@ const uiHandlers = {
   'overlay.message': overlayMessage,
   ...backupHandlers(hostCall, exportBackup, encryptBackup, parseBackup),
   'ui.saveSite': saveSite,
+  'ui.updateSiteOptions': updateSiteOptions,
   'ui.deleteSite': removeSite,
+  'ui.saveModelKey': saveModelKey,
+  'ui.deleteModelKey': deleteModelKey,
   'ui.saveAccount': params => saveAccount(params),
   'ui.captureLogin': captureLogin,
   'ui.saveLogin': saveLogin,
@@ -1721,6 +1926,7 @@ const uiHandlers = {
     return { url:findSite(state,params.siteId).loginUrl };
   },
   'ui.export': exportBackup,
+  'ui.exportRequests': exportRequests,
   'ui.import': importBackup,
   'ui.recover': params => importBackup({...params,recovery:true}),
   'ui.clearLedger': async () => withState(state => { state.ledger = []; return uiPublicState(state); })
@@ -1741,6 +1947,7 @@ module.exports = {
   encryptBackup,
   emptyState,
   fetchModels,
+  exportRequests,
   hookHandlers,
   interpretCheckin,
   normalizeAccount,

@@ -16,6 +16,7 @@ function fixtureHost({http, state, secrets = {}, readError = null} = {}) {
   const host = async (method, params) => {
     calls.push({method,params});
     if (method === 'host.fs.read') { if(readError) throw readError; return {content:stateText,size:Buffer.byteLength(stateText)}; }
+    if (method === 'host.fs.mkdir') return {ok:true};
     if (method === 'host.fs.write') { stateText=params.content; return {ok:true}; }
     if (method === 'host.fs.stat') return {exists:true};
     if (method === 'host.secrets.get') return {value:vault.get(params.key) || ''};
@@ -28,6 +29,34 @@ function fixtureHost({http, state, secrets = {}, readError = null} = {}) {
 }
 function install(fixture){api.setHostCallForTests(fixture.host);}
 function uninstall(){api.setHostCallForTests(null);}
+
+test('request log export writes only allowlisted metadata as formula-safe CSV',async()=>{
+  const wrapped=fixtureHost();
+  install(wrapped);
+  try{
+    const result=await api.exportRequests({logs:[{at:'2026-12-15T00:00:00.000Z',requestId:'810fa861-136b-4bb5-bb16-c00087d1fa52',ok:true,status:200,ms:12,model:'=IMPORTXML(1)',method:'POST',path:'/v1/chat/completions',siteName:'Demo, "West"',accountName:'Main',inputTokens:2,outputTokens:3,tokens:5,authorization:'Bearer secret'}]});
+    const write=wrapped.calls.find(call=>call.method==='host.fs.write'&&call.params.path===result.path);
+    assert.ok(write);
+    assert.equal(result.count,1);
+    assert.equal(write.params.content.charCodeAt(0),0xFEFF);
+    assert.match(write.params.content,/"时间","Request ID"/);
+    assert.match(write.params.content,/"'=IMPORTXML\(1\)"/);
+    assert.match(write.params.content,/"Demo, ""West"""/);
+    assert.doesNotMatch(write.params.content,/Bearer secret|authorization/i);
+    assert.ok(write.params.content.includes(String.fromCharCode(13,10)));
+  }finally{uninstall();}
+});
+
+test('legacy account model keys become routed provider metadata without copying secrets',()=>{
+  const state=api.emptyState();
+  const normalized=api.normalizeSite({id:'demo',name:'Demo',baseUrl:'https://demo.example',family:'auto',accounts:[{id:'main',name:'Main',enabled:true,routed:true,modelKeySaved:true,vaultRef:'0123456789abcdef0123456789abcdef',models:['gpt-test']}]});
+  assert.equal(normalized.modelKeys.length,1);
+  assert.equal(normalized.modelKeys[0].legacy,true);
+  assert.equal(normalized.modelKeys[0].routed,true);
+  assert.equal(normalized.modelKeys[0].secretRef,'0123456789abcdef0123456789abcdef.models');
+  assert.equal(JSON.stringify(normalized).includes('Bearer'),false);
+  assert.equal(state.sites.length,0);
+});
 
 test('duplicate and negative check-in messages use separate fixtures',()=>{
   assert.equal(api.interpretCheckin({status:200,ok:true,json:fixtures.duplicateCheckin.body}).status,'already');
