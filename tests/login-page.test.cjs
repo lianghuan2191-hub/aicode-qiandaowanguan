@@ -7,6 +7,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {randomUUID} = require('node:crypto');
 const html = fs.readFileSync(path.join(__dirname,'../src/pages/config.html'),'utf8');
+const glassTheme = fs.readFileSync(path.join(__dirname,'../src/pages/assets/glass-theme.css'),'utf8');
+const appBundle = fs.readFileSync(path.join(__dirname,'../src/pages/assets/app.js'),'utf8');
 const script = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(match => match[1]).find(text => text.includes('function openInAiCode'));
 const clone = value => JSON.parse(JSON.stringify(value));
 const flush = async () => { for (let i=0;i<12;i++) await Promise.resolve(); };
@@ -99,7 +101,7 @@ function pageFixture(handlers={}) {
     has(name){return this.values.has(name);}
   }
   const context=vm.createContext({window,document,URL,Date,console,FormData,confirm:text=>{confirmations.calls.push(text);return confirmations.answer;},setTimeout:(fn,delay)=>{timers.set(++timerId,{fn,delay});return timerId;},clearTimeout:id=>timers.delete(id),setInterval:forbidden,clearInterval(){}});
-  const exported=script.replace('  load();\n}());',`  globalThis.page={model,renderLoginDialog,renderAccountForm,renderGateway,filteredGatewayLogs,authorizeAccount,closeDialog,showDialog,captureLogin,saveLogin,openInAiCode,authorizationFields,siteCard,accountCard,onClick,dismiss,watchBrowserApprovals,get login(){return loginDialog;}};\n}());`);
+  const exported=script.replace('  load();\n}());',`  globalThis.page={model,renderStats,renderLoginDialog,renderAccountForm,renderGateway,filteredGatewayLogs,authorizeAccount,closeDialog,showDialog,captureLogin,saveLogin,openInAiCode,authorizationFields,siteCard,accountCard,onClick,dismiss,watchBrowserApprovals,get login(){return loginDialog;}};\n}());`);
   assert.notEqual(exported,script,'test harness must replace only startup');
   new vm.Script(exported,{filename:'config.html'}).runInContext(context);
   const page=context.page;page.model.state=state();
@@ -124,6 +126,32 @@ test('dialog has an accessible name, receives initial focus, traps Tab, and rest
   prevented=false;f.listeners.get('keydown')({key:'Tab',shiftKey:false,preventDefault(){prevented=true;}});
   assert.equal(prevented,true);assert.equal(f.document.activeElement.getAttribute('data-action'),'dialog-close');
   f.page.closeDialog();assert.equal(f.document.activeElement,trigger);
+});
+
+test('mobile floating-window action keeps its label and hit area',()=>{
+  assert.ok(appBundle.includes('pocket'));
+  assert.ok(appBundle.includes('\\u60AC\\u6D6E\\u7A97'));
+  assert.match(glassTheme,/\.gateway-config \.hero > \.row \.btn\.soft/);
+  assert.match(glassTheme,/min-width: 78px/);
+  assert.doesNotMatch(glassTheme,/\.hero > \.row \.btn\.soft \{ width: 40px; overflow: hidden; padding: 0; font-size: 0;/);
+});
+
+test('dashboard reward sparkline uses the real seven-day ledger history',()=>{
+  const f=pageFixture();
+  f.page.model.state.today='2026-12-15';
+  f.page.model.state.ledger=[
+    {date:'2026-12-09',reward:2},
+    {date:'2026-12-11',reward:3},
+    {date:'2026-12-15',reward:4},
+    {date:'2026-12-15',reward:'invalid'},
+    {date:'2026-12-08',reward:100}
+  ];
+  const markup=f.page.renderStats();
+  const path=markup.match(/class="stat-area" d="([^"]+)"/)[1];
+  assert.match(path,/M4,33/);
+  assert.match(path,/L47\.333333333333336,23\.5/);
+  assert.match(path,/L134,14/);
+  assert.match(markup,/近 7 日 · 奖励趋势/);
 });
 
 test('gateway request logs filter by status and text, and export only through the metadata handler',async()=>{

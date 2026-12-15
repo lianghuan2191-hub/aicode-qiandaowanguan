@@ -29,6 +29,7 @@
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 .auth-box{padding:12px;border:1px solid var(--line);border-radius:13px;background:#eff8f1;margin:10px 0}.auth-box .hint{margin:6px 0;overflow-wrap:anywhere}.auth-box .actions{margin:8px 0 12px}.auth-box+.field{margin-top:12px}.auth-box strong{font-size:13px}.action-error{font-size:12px;color:#963d40;overflow-wrap:anywhere;margin-top:7px}.auth-box [role=alert]:empty{display:none}#browser-approval{z-index:150;position:fixed;inset:0;background:#0a211c66;display:grid;place-items:center;padding:16px}#browser-approval[hidden]{display:none !important}#browser-approval .panel{background:#f9fffb;width:min(100%,410px);max-height:100%;overflow:auto}#browser-target{overflow-wrap:anywhere}.account .actions>.btn{flex-grow:1}.account .account-name{font-size:13px}
 </style>
+<link rel="stylesheet" href="./assets/glass-theme.css">
 </head>
 <body class="gateway-config">
 <div class="page">
@@ -71,8 +72,28 @@
     const accounts = model.state.sites.filter(s => s.enabled).flatMap(s => s.accounts.filter(a => a.enabled));
     const eligible = accounts.filter(a => a.credentialSaved);
     const balances = accounts.map(a => a.lastBalance).filter(Number.isFinite);
+    const chartStart = new Date(`${model.state.today}T12:00:00`);
+    const chartDays = Array.from({length:7}, (_, index) => {
+      const date = new Date(chartStart);
+      date.setDate(date.getDate() - (6 - index));
+      return new Intl.DateTimeFormat('sv-SE').format(date);
+    });
+    const rewardsByDay = (model.state.ledger || []).reduce((totals, entry) => {
+      if (chartDays.includes(entry.date)) {
+        const reward = Number(entry.reward);
+        if (Number.isFinite(reward)) totals[entry.date] = (totals[entry.date] || 0) + reward;
+      }
+      return totals;
+    }, {});
+    const rewardValues = chartDays.map(day => rewardsByDay[day] || 0);
+    const maxReward = Math.max(...rewardValues, 0);
+    const points = rewardValues.map((reward, index) => `${4 + index * (130 / 6)},${52 - (maxReward ? reward / maxReward : 0) * 38}`);
+    const chartLine = points.map((point, index) => `${index ? 'L' : 'M'}${point}`).join(' ');
+    const chartArea = `${chartLine} L134 55 L4 55 Z`;
     return [['今日已签', `${eligible.filter(isToday).length}/${eligible.length}`], ['站点 / 账号', `${t.sites} / ${t.accounts}`], ['已知余额', money(balances.length ? balances.reduce((a,b)=>a+b,0) : null)], ['今日进账', money(t.rewardsToday)]]
-      .map(([label, value]) => `<div class="stat glass-stat"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
+      .map(([label, value], index) => index === 3
+        ? `<div class="stat glass-stat stat-feature"><span>${esc(label)}</span><strong>${esc(value)}</strong><span class="stat-kicker">近 7 日 · 奖励趋势</span><svg class="stat-sparkline" viewBox="0 0 138 62" aria-hidden="true"><defs><linearGradient id="reward-area" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#55c4df" stop-opacity=".42"></stop><stop offset="1" stop-color="#55c4df" stop-opacity=".02"></stop></linearGradient></defs><path class="stat-area" d="${chartArea}"></path><path class="stat-line" d="${chartLine}"></path></svg></div>`
+        : `<div class="stat glass-stat"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
   }
   function render() {
     if (!model.state) {
