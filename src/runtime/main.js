@@ -1681,11 +1681,42 @@ const toolHandlers = {
     if (!['status','start','stop'].includes(params.action)) throw new Error('AI 工具仅支持 status、start、stop；密钥复制、重置和网关设置只能在管理页面执行');
     const state = await gateway(params);
     const sites = state.settings.defaultSiteId ? state.sites.filter(site => site.id === state.settings.defaultSiteId) : state.sites;
-    const eligible = sites.flatMap(site => site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid));
+    const eligible = sites.flatMap(site => site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid).map(key=>({siteId:site.id,siteName:site.name,models:key.models})));
     return {gateway:state.gateway, routes:eligible.length,
-      models:new Set(eligible.flatMap(key => key.models)).size};
+      models:new Set(namespaceModelRoutes(eligible).flatMap(route=>route.models)).size};
   }
 };
+
+function namespaceModelRoutes(routes) {
+  const idsByName = new Map();
+  for (const route of routes) {
+    const name = route.siteName || route.siteId;
+    if (!idsByName.has(name)) idsByName.set(name, new Set());
+    idsByName.get(name).add(route.siteId);
+  }
+  const namespaces = new Map();
+  const used = new Set();
+  for (const route of routes) {
+    if (namespaces.has(route.siteId)) continue;
+    const name = route.siteName || route.siteId;
+    let namespace = idsByName.get(name).size > 1 ? `${name} (${route.siteId})` : name;
+    while (used.has(namespace)) namespace += ` (${route.siteId})`;
+    namespaces.set(route.siteId, namespace);
+    used.add(namespace);
+  }
+  return routes.map(route => {
+    const models = [];
+    const modelMap = Object.create(null);
+    for (const model of new Set(route.models || [])) {
+      if (typeof model !== 'string' || !model.trim()) continue;
+      const name = `${namespaces.get(route.siteId)}/${model}`;
+      if (name.length > 200) continue;
+      models.push(name);
+      modelMap[name] = model;
+    }
+    return {...route, models, modelMap};
+  });
+}
 
 async function routes() {
   const state = await readState();
@@ -1707,7 +1738,7 @@ async function routes() {
       } catch { /* Skip missing secrets. */ }
     }
   }
-  return list;
+  return namespaceModelRoutes(list);
 }
 
 async function gateway(params) {
@@ -2017,6 +2048,7 @@ module.exports = {
   normalizeAccount,
   normalizeSameOriginPath,
   normalizeSite,
+  namespaceModelRoutes,
   publicState,
   quota,
   requestJson,

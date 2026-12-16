@@ -32,6 +32,51 @@ test('relay reports upstream usage and invokes route latency callback', async ()
   } finally { await relay.stop(); }
 });
 
+test('relay keeps supplier-prefixed model routes separate and forwards the upstream model name',async()=>{
+  const requests=[];
+  const relay=createRelay({
+    port:0,
+    routes:async()=>[
+      {siteId:'one',providerId:'one',siteName:'Provider One',accountId:'one',keyId:'k1',base:'https://one.test/v1',key:'key-one',models:['Provider One/gpt-test'],modelMap:{'Provider One/gpt-test':'gpt-test'}},
+      {siteId:'two',providerId:'two',siteName:'Provider Two',accountId:'two',keyId:'k2',base:'https://two.test/v1',key:'key-two',models:['Provider Two/gpt-test'],modelMap:{'Provider Two/gpt-test':'gpt-test'}}
+    ],
+    fetchImpl:async(url,options)=>{
+      requests.push({url,body:JSON.parse(options.body),authorization:options.headers.Authorization});
+      return new Response(JSON.stringify({id:'r1',model:'gpt-test',choices:[{message:{role:'assistant',content:'ok'},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});
+    }
+  });
+  try{
+    const started=await relay.start('local-key');
+    const listing=await fetch(started.baseUrl+'/models',{headers:{authorization:'Bearer local-key'}});
+    assert.deepEqual((await listing.json()).data.map(model=>model.id),['Provider One/gpt-test','Provider Two/gpt-test']);
+    const response=await fetch(started.baseUrl+'/chat/completions',{method:'POST',headers:{authorization:'Bearer local-key','content-type':'application/json'},body:JSON.stringify({model:'Provider Two/gpt-test',messages:[{role:'user',content:'x'}]})});
+    assert.equal(response.status,200);
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].url,'https://two.test/v1/chat/completions');
+    assert.equal(requests[0].body.model,'gpt-test');
+    assert.equal(requests[0].authorization,'Bearer key-two');
+  }finally{await relay.stop();}
+});
+
+test('relay maps supplier-prefixed model names before converting to Anthropic',async()=>{
+  let request;
+  const relay=createRelay({
+    port:0,
+    routes:async()=>[{siteId:'one',providerId:'one',siteName:'Provider One',accountId:'one',keyId:'k1',base:'https://one.test/v1',key:'key-one',models:['Provider One/claude-test'],modelMap:{'Provider One/claude-test':'claude-test'},protocol:'anthropic'}],
+    fetchImpl:async(url,options)=>{
+      request={url,body:JSON.parse(options.body)};
+      return new Response(JSON.stringify({id:'msg_1',type:'message',role:'assistant',model:'claude-test',content:[{type:'text',text:'ok'}],stop_reason:'end_turn',usage:{input_tokens:1,output_tokens:1}}),{status:200,headers:{'content-type':'application/json'}});
+    }
+  });
+  try{
+    const started=await relay.start('local-key');
+    const response=await fetch(started.baseUrl+'/chat/completions',{method:'POST',headers:{authorization:'Bearer local-key','content-type':'application/json'},body:JSON.stringify({model:'Provider One/claude-test',messages:[{role:'user',content:'x'}]})});
+    assert.equal(response.status,200);
+    assert.equal(request.url,'https://one.test/v1/messages');
+    assert.equal(request.body.model,'claude-test');
+  }finally{await relay.stop();}
+});
+
 test('relay retries same-provider key on 401 and reports failure to key pool', async () => {
   const results = [];
   let calls = 0;

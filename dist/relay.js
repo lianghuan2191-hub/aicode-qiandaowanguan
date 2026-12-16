@@ -60,6 +60,7 @@ function modelIndex(routes, token) {
       protocol: item.protocol || 'auto', clientProfile: item.clientProfile || 'native',
       strategy: item.strategy || 'order', weight: item.weight, priority: item.priority,
       models: Array.isArray(item.models) ? item.models.slice(0, 300) : [],
+      modelMap: item.modelMap && typeof item.modelMap === 'object' && !Array.isArray(item.modelMap) ? item.modelMap : {},
       cooldownUntil: Number.isSafeInteger(item.cooldownUntil) && item.cooldownUntil > 0 ? item.cooldownUntil : 0,
       contextPolicy: item.contextPolicy || null, retryServerErrors: item.retryServerErrors !== false,
       forceBearer:item.forceBearer === true, allowCrossProviderFallback: item.allowCrossProviderFallback === true };
@@ -921,7 +922,8 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
 
   async function dispatchRoute(route, req, input, res, signal, suffix) {
     const original = input.originalValue || input.value;
-    input.value = original;
+    const upstreamModel = Object.hasOwn(route.modelMap, original.model) ? route.modelMap[original.model] : null;
+    input.value = upstreamModel ? {...original, model:upstreamModel} : original;
     if (suffix === '/chat/completions') {
       if (route.protocol === 'anthropic') return await anthropicUpstreamChat(route, req, input, res, signal);
       return await handleChat(route, req, input, res, signal);

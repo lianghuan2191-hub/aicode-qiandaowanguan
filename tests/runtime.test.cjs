@@ -81,6 +81,25 @@ test('model Key save uses a compact encrypted-secret key for long site and key I
   }finally{uninstall();}
 });
 
+test('provider model routes use supplier/model names and disambiguate duplicate supplier names',()=>{
+  const routes=api.namespaceModelRoutes([
+    {siteId:'one',siteName:'供应商 A',models:['gpt-shared','claude-x','gpt-shared']},
+    {siteId:'two',siteName:'供应商 A',models:['gpt-shared']},
+    {siteId:'three',siteName:'供应商 B',models:['gpt-shared']},
+    {siteId:'four',siteName:'供应商 C',models:['x'.repeat(200)]}
+  ]);
+  assert.deepEqual(routes.slice(0,3).map(route=>route.models),[
+    ['供应商 A (one)/gpt-shared','供应商 A (one)/claude-x'],
+    ['供应商 A (two)/gpt-shared'],
+    ['供应商 B/gpt-shared']
+  ]);
+  assert.deepEqual(Object.fromEntries(Object.entries(routes[0].modelMap)),{
+    '供应商 A (one)/gpt-shared':'gpt-shared',
+    '供应商 A (one)/claude-x':'claude-x'
+  });
+  assert.deepEqual(routes[3].models,[]);
+});
+
 test('duplicate and negative check-in messages use separate fixtures',()=>{
   assert.equal(api.interpretCheckin({status:200,ok:true,json:fixtures.duplicateCheckin.body}).status,'already');
   assert.equal(api.interpretCheckin({status:fixtures.duplicateCheckinCode.status,ok:false,json:fixtures.duplicateCheckinCode.body}).status,'already');
