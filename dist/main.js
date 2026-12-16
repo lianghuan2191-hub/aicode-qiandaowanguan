@@ -11,9 +11,9 @@ const keyPool = require('./key-pool');
 let relay;
 let strategy = 'order';
 
-const PLUGIN_VERSION = '1.4.2';
-const BUILD_TIME = '2026-12-16T05:45:15.066Z';
-const SOURCE_HASH = 'c75a6d8daa6dfb681b5a17aa1c6081d6f1a125a095f110037837e8fb30bc7529';
+const PLUGIN_VERSION = '1.4.3';
+const BUILD_TIME = '2026-12-16T12:33:57.271Z';
+const SOURCE_HASH = 'f37567bb3ee455245558d262b79ac5fba79f0deff3c46dbd63159b075eeb5cb8';
 const DATA_FILE = 'data://gateway.json';
 const GATEWAY_PORT = process.env.CHECKIN_GATEWAY_TEST_PORT === '0' ? 0 : 18947;
 const PROVIDER_ID = 'gateway';
@@ -1185,7 +1185,7 @@ async function saveModelKey(params) {
   if(!raw&&!existing)throw new Error('请填写模型 API Key');
   if(raw)validateCredential(raw);
   if(existing?.legacy)throw new Error('旧账号模型 Key 请在账号设置中更新，避免中断旧配置');
-  const secretRef=existing?.secretRef||`provider.${siteId}.${id}`;
+  const secretRef=existing?.secretRef||`m${crypto.createHash('sha256').update(`${siteId}\0${id}`).digest('hex').slice(0,32)}`;
   let staged=false;
   try{
     if(raw){await saveCredential(secretRef,raw);staged=true;}

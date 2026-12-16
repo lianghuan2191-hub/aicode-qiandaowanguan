@@ -1185,7 +1185,7 @@ async function saveModelKey(params) {
   if(!raw&&!existing)throw new Error('请填写模型 API Key');
   if(raw)validateCredential(raw);
   if(existing?.legacy)throw new Error('旧账号模型 Key 请在账号设置中更新，避免中断旧配置');
-  const secretRef=existing?.secretRef||`provider.${siteId}.${id}`;
+  const secretRef=existing?.secretRef||`m${crypto.createHash('sha256').update(`${siteId}\0${id}`).digest('hex').slice(0,32)}`;
   let staged=false;
   try{
     if(raw){await saveCredential(secretRef,raw);staged=true;}

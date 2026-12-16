@@ -58,6 +58,29 @@ test('legacy account model keys become routed provider metadata without copying 
   assert.equal(state.sites.length,0);
 });
 
+test('model Key save uses a compact encrypted-secret key for long site and key IDs',async()=>{
+  const siteId='s'.repeat(80), keyId='k'.repeat(80);
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({id:siteId,name:'Demo',baseUrl:'https://demo.example',family:'auto'})];
+  const wrapped=fixtureHost({state});
+  const host=wrapped.host;
+  wrapped.host=async(method,params)=>{
+    if(method==='host.secrets.set'&&params.key.length>63)throw new Error('invalid secret key');
+    return host(method,params);
+  };
+  install(wrapped);
+  try{
+    const saved=await api.uiHandlers['ui.saveModelKey']({siteId,apiKey:'model-api-key-secret',modelKey:{id:keyId,label:'Main',protocol:'auto',clientProfile:'native',priority:0,weight:1,models:[],enabled:true}});
+    const metadata=wrapped.state.sites[0].modelKeys[0];
+    const secretKey='checkin-gateway.account.'+metadata.secretRef;
+    assert.match(metadata.secretRef,/^m[0-9a-f]{32}$/);
+    assert.ok(secretKey.length<=63);
+    assert.equal(wrapped.vault.get(secretKey),'model-api-key-secret');
+    assert.equal(saved.sites[0].modelKeys[0].label,'Main');
+    assert.equal(JSON.stringify(saved).includes('model-api-key-secret'),false);
+  }finally{uninstall();}
+});
+
 test('duplicate and negative check-in messages use separate fixtures',()=>{
   assert.equal(api.interpretCheckin({status:200,ok:true,json:fixtures.duplicateCheckin.body}).status,'already');
   assert.equal(api.interpretCheckin({status:fixtures.duplicateCheckinCode.status,ok:false,json:fixtures.duplicateCheckinCode.body}).status,'already');
