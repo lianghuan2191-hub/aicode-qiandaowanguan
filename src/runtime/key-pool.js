@@ -100,7 +100,7 @@ function normalizeKey(raw, defaults = {}) {
     legacyAccountId: optionalText(raw.legacyAccountId ?? (defaults.legacy ? defaults.accountId : ''), 'legacyAccountId', 80),
     ownerAccountId: optionalText(raw.ownerAccountId ?? defaults.ownerAccountId, 'ownerAccountId', 80),
     routed: optionalBoolean(raw.routed, 'routed', optionalBoolean(raw.legacy, 'legacy', defaults.legacy === true) ? defaults.accountRouted === true : true),
-    credentialType: 'model',
+    credentialType: defaults.credentialType === 'login-token' ? 'login-token' : 'model',
     secretRef,
     protocol,
     clientProfile,
@@ -132,7 +132,7 @@ function normalizeKey(raw, defaults = {}) {
 
 function accountSecretRef(site, account) {
   const vaultRef = typeof account?.vaultRef === 'string' && account.vaultRef ? account.vaultRef : `${site.id}.${account.id}`;
-  return `${vaultRef}.models`;
+  return account.useLoginTokenForModels && account.credentialSaved === true && account.authType !== 'cookie' ? vaultRef : `${vaultRef}.models`;
 }
 
 function legacyKeyFor(site, account) {
@@ -147,13 +147,15 @@ function legacyKeyFor(site, account) {
     legacyAccountId: account.id,
     routed: account.routed !== false,
     secretRef: accountSecretRef(site, account),
+    credentialType: account.useLoginTokenForModels && account.credentialSaved === true && account.authType !== 'cookie' ? 'login-token' : 'model',
     protocol: site.upstreamProtocol,
     clientProfile: site.clientProfile,
     models: account.models,
     priority: 100,
     latencyMs,
     enabled: account.enabled !== false
-  }, {siteId: site.id, accountId: account.id, legacy: true, accountRouted: account.routed !== false});
+  }, {siteId: site.id, accountId: account.id, legacy: true, accountRouted: account.routed !== false,
+    credentialType:account.useLoginTokenForModels && account.credentialSaved === true && account.authType !== 'cookie' ? 'login-token' : 'model'});
 }
 
 /** Return metadata-only model keys, migrating each saved account key idempotently. */
@@ -176,13 +178,15 @@ function normalizeSiteKeys(siteInput, normalizedAccounts) {
     if (raw.secretRef != null && raw.secretRef !== '') normalizeSecretRef(raw.secretRef);
     const legacyRequested = rawLegacy || (typeof raw.legacyAccountId === 'string' && raw.legacyAccountId.length > 0);
     const legacyAccount = legacyRequested ? accountById.get(raw.legacyAccountId || raw.accountId) : null;
-    if (legacyRequested && (!legacyAccount || legacyAccount.modelKeySaved !== true)) continue;
-    const legacyDefaults = legacyAccount?.modelKeySaved === true ? {
+    const hasLoginCredential = legacyAccount?.useLoginTokenForModels === true && legacyAccount.credentialSaved === true && legacyAccount.authType !== 'cookie';
+    if (legacyRequested && (!legacyAccount || legacyAccount.modelKeySaved !== true && !hasLoginCredential)) continue;
+    const legacyDefaults = legacyAccount && (legacyAccount.modelKeySaved === true || hasLoginCredential) ? {
       legacy: true,
       accountRouted: legacyAccount.routed !== false,
       accountId: legacyAccount.id,
       legacyAccountId: legacyAccount.id,
       secretRef: accountSecretRef({...siteInput, id}, legacyAccount),
+      credentialType: hasLoginCredential ? 'login-token' : 'model',
       routed: legacyAccount.routed !== false,
       latencyMs: legacyAccount.generationLatencyMs ?? legacyAccount.latencyMs ?? null,
       models: legacyAccount.models
@@ -192,6 +196,7 @@ function normalizeSiteKeys(siteInput, normalizedAccounts) {
       accountId: legacyDefaults.accountId,
       legacyAccountId: legacyDefaults.legacyAccountId,
       secretRef: legacyDefaults.secretRef,
+      credentialType: legacyDefaults.credentialType,
       routed: legacyDefaults.routed && rawRouted,
       enabled: legacyAccount.enabled !== false && rawEnabled
     } : {};
@@ -203,7 +208,7 @@ function normalizeSiteKeys(siteInput, normalizedAccounts) {
     keys.push(key);
   }
   for (const account of accounts) {
-    if (!isRecord(account) || account.modelKeySaved !== true) continue;
+    if (!isRecord(account) || account.modelKeySaved !== true && !(account.useLoginTokenForModels === true && account.credentialSaved === true && account.authType !== 'cookie')) continue;
     if (keys.some(key => key.legacy && key.legacyAccountId === account.id)) continue;
     const legacy = legacyKeyFor({...siteInput, id}, account);
     if (ids.has(legacy.id)) continue;

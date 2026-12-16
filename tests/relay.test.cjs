@@ -58,6 +58,25 @@ test('relay retries same-provider key on 401 and reports failure to key pool', a
   } finally { await relay.stop(); }
 });
 
+test('relay uses Authorization Bearer for explicitly reused login tokens even with Anthropic protocol', async () => {
+  let upstreamHeaders;
+  const relay = createRelay({
+    port: 0,
+    routes: async () => [{siteId:'site',accountId:'account',keyId:'login',base:'https://upstream.test/v1',key:'web-login-token',models:['m'],protocol:'anthropic',forceBearer:true}],
+    fetchImpl: async (url, options) => {
+      upstreamHeaders = options.headers;
+      return new Response(JSON.stringify({id:'msg_1',type:'message',role:'assistant',model:'m',content:[{type:'text',text:'ok'}],stop_reason:'end_turn',usage:{input_tokens:1,output_tokens:1}}), {status:200,headers:{'content-type':'application/json'}});
+    }
+  });
+  try {
+    const started=await relay.start('local-key');
+    const response=await fetch(started.baseUrl+'/chat/completions',{method:'POST',headers:{authorization:'Bearer local-key','content-type':'application/json'},body:JSON.stringify({model:'m',messages:[{role:'user',content:'x'}]})});
+    assert.equal(response.status,200);
+    assert.equal(upstreamHeaders.Authorization,'Bearer web-login-token');
+    assert.equal(upstreamHeaders['x-api-key'],undefined);
+  } finally { await relay.stop(); }
+});
+
 test('relay respects context policy and returns 400 when trim is unsafe', async () => {
   const relay = createRelay({
     port: 0,

@@ -11,9 +11,9 @@ const keyPool = require('./key-pool');
 let relay;
 let strategy = 'order';
 
-const PLUGIN_VERSION = '1.4.1';
-const BUILD_TIME = '2026-12-15T17:08:24.288Z';
-const SOURCE_HASH = '7bf774bc06badf48c3b7c0b4ec0c556e1b995807a1d2fe0f8403ab09f8cdd58c';
+const PLUGIN_VERSION = '1.4.2';
+const BUILD_TIME = '2026-12-16T05:45:15.066Z';
+const SOURCE_HASH = 'c75a6d8daa6dfb681b5a17aa1c6081d6f1a125a095f110037837e8fb30bc7529';
 const DATA_FILE = 'data://gateway.json';
 const GATEWAY_PORT = process.env.CHECKIN_GATEWAY_TEST_PORT === '0' ? 0 : 18947;
 const PROVIDER_ID = 'gateway';
@@ -116,6 +116,7 @@ function normalizeSite(input) {
   if (!site.baseUrl) site.baseUrl = `${parsed.protocol}//${parsed.host}`;
   if (!['auto', 'newapi', 'veloera', 'one-api', 'sub2api', 'custom'].includes(site.family || 'auto')) throw new Error('站点类型不受支持');
   site.family = site.family || 'auto';
+  if (site.family === 'auto' && ['xingchiapi.com','openminds.one','apifuli.com','apikey.casa','jarvisai.to'].includes(parsed.hostname)) site.family = 'sub2api';
   site.enabled = site.enabled !== false;
   site.accounts = Array.isArray(site.accounts) ? site.accounts.map(normalizeAccount) : [];
   if (site.accounts.length > 20) throw new Error('每站最多 20 个账号');
@@ -125,12 +126,18 @@ function normalizeSite(input) {
   site.retryServerErrors = site.retryServerErrors === true;
   site.keyStrategy = ['order','round','priority','weighted','latency'].includes(site.keyStrategy) ? site.keyStrategy || 'priority' : 'priority';
   site.contextPolicy = normalizeContextPolicy(site.contextPolicy);
-  site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&account.modelKeySaved):true);
+  site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&(account.modelKeySaved||account.useLoginTokenForModels&&account.credentialSaved)):true);
   site.modelKeyHealth = normalizeKeyHealth(site.modelKeyHealth);
   site.loginUrl = site.loginUrl ? normalizeSitePageUrl(site.loginUrl, site.baseUrl) : `${new URL(site.baseUrl).origin}/`;
+  if (site.family === 'sub2api' && (!input.profilePath || site.profilePath === '/api/user/self')) site.profilePath = '/api/v1/auth/me';
   site.profilePath = site.profilePath ? normalizeSameOriginPath(site.profilePath) : (site.family === 'sub2api' ? '/api/v1/auth/me' : '/api/user/self');
   site.checkinStatusPath = site.checkinStatusPath ? normalizeSameOriginPath(site.checkinStatusPath) : '';
   site.checkinPath = site.checkinPath ? normalizeSameOriginPath(site.checkinPath) : '';
+  // Non-custom sites use their built-in API routes; saved SPA page routes would return HTML 200.
+  if (site.family !== 'custom') {
+    if (site.checkinStatusPath && !looksLikeApiPath(site.checkinStatusPath)) site.checkinStatusPath = '';
+    if (site.checkinPath && !looksLikeApiPath(site.checkinPath)) site.checkinPath = '';
+  }
   site.checkinMethod = String(site.checkinMethod || 'POST').toUpperCase();
   if (!['GET','POST'].includes(site.checkinMethod)) throw new Error('签到仅支持 GET 或 POST');
   if (/"(?:password|token|cookie|access_token|api_?key|secret|authorization)"\s*:/i.test(JSON.stringify(site.checkinBody))) throw new Error('自定义请求体不能包含凭据');
@@ -169,15 +176,20 @@ function normalizeKeyHealth(input) {
 function normalizeAccount(input) {
   if (!isRecord(input)) throw new Error('账号配置必须是对象');
   if (typeof input.id !== 'string' || !/^[\w-]{1,80}$/.test(input.id)) throw new Error('账号标识无效');
+  const authType = input.authType === 'cookie' ? 'cookie' : 'bearer';
+  const credentialSaved = input.credentialSaved === true;
+  const modelKeySaved = input.modelKeySaved === true;
+  const useLoginTokenForModels = input.useLoginTokenForModels === true && authType === 'bearer' && credentialSaved;
   const account = {
     id: input.id,
     name: text(input.name, '账号名称', 100),
     userId: input.userId == null ? '' : checkedUserId(input.userId),
-    authType: input.authType === 'cookie' ? 'cookie' : 'bearer',
-    credentialSaved: input.credentialSaved === true,
-    modelKeySaved: input.modelKeySaved === true,
+    authType,
+    credentialSaved,
+    modelKeySaved,
+    useLoginTokenForModels,
     modelKeyId: typeof input.modelKeyId==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(input.modelKeyId)?input.modelKeyId:'',
-    routed: input.routed === true && input.modelKeySaved === true,
+    routed: input.routed === true && (modelKeySaved || useLoginTokenForModels),
     latencyMs: finite(input.generationLatencyMs),
     catalogLatencyMs: finite(input.catalogLatencyMs ?? input.latencyMs),
     generationLatencyMs: finite(input.generationLatencyMs),
@@ -385,7 +397,8 @@ function panelFailure(response, label) {
 function panelOK(response, site) {
   const root = response.json;
   return response.ok && isRecord(root) && !root.error && root.success !== false && root.data?.success !== false &&
-    (site.family !== 'sub2api' || root.code === undefined || root.code === 0 || root.code === '0');
+    (site.family !== 'sub2api' || root.code === undefined || root.code === 0 || root.code === '0' ||
+      root.code === 'success' || root.code === 'OK');
 }
 
 function parseProfile(site, account, profile, elapsedMs) {
@@ -455,6 +468,10 @@ function routePath(path) {
   return path.split('?')[0].replace(/\/+$/, '');
 }
 
+function looksLikeApiPath(path) {
+  return /\/api(?:\/|$)/i.test(routePath(path));
+}
+
 function checkinProtocols(site) {
   const month = today().slice(0, 7);
   const zone = encodeURIComponent(DATE_FORMAT.resolvedOptions().timeZone || 'UTC');
@@ -471,7 +488,8 @@ function checkinProtocols(site) {
     const userStatus = { get:user+'/status', post:user };
     const legacy = { get:'/api/checkin/status', post:'/api/checkin' };
     if (host === 'openminds.one') pairs = [{get:'/claim/api/status',post:'/claim/api/daily',topUp:true}];
-    else if (host === 'xingchiapi.com') pairs = [userPair, userStatus];
+    else if (host === 'xingchiapi.com') pairs = [{get:userPair.get,post:userPair.post,xingchi:true}];
+    else if (host === 'jarvisai.to') pairs = [{get:'/perks/api/status',post:'/perks/api/checkin',jarvis:true}];
     else if (calendar || host === 'apikey.casa') pairs = [redeemPair, pro];
     else pairs = [pro, redeemPair, userPair, userStatus, legacy];
   } else if (site.family === 'custom') pairs = [];
@@ -492,16 +510,25 @@ function checkinProtocols(site) {
 async function tryReadCheckinStatus(site, account, signal, protocol, noRefresh = false) {
   const pairs = protocol ? [protocol] : checkinProtocols(site);
   let status = 0;
+  let nonJsonProblem = '';
   for (const pair of pairs) {
     if (signal?.aborted) throw new Error('签到任务已停止');
     const response = await requestJson(site, account, pair.get, {method:'GET',signal,noRefresh});
     status = response.status;
+
     if (status === 404 || status === 405) continue;
-    if (!panelOK(response, site)) return { status, checked:null, problem:panelFailure(response, '读取签到状态失败') };
+    if (!panelOK(response, site)) {
+      if (pair.xingchi && isRecord(response.json) && String(response.json.message) === 'success') return { status, checked:null, problem:'站点签到接口已返回，但未返回可识别的签到状态。' };
+      const problem = panelFailure(response, '读取签到状态失败');
+      if (!isRecord(response.json) && status >= 200 && status < 300 && pairs.length > 1) { nonJsonProblem = problem; continue; }
+      return { status, checked:null, problem };
+    }
     const root = response.json;
     const data = isRecord(root.data) ? root.data : root;
     let checked = checkedIn(data) ?? (isRecord(data.stats) ? checkedIn(data.stats) : null);
     if (checked === null && isRecord(data.status)) checked = checkedIn(data.status);
+    if (checked === null && pair.xingchi) checked = Boolean(data.claimed_today) || String(data.last_checkin_date || '') === today();
+    if (checked === null && pair.jarvis && isRecord(data.checkin) && typeof data.checkin.done === 'boolean') checked = data.checkin.done;
     if (checked === null) {
       for (const key of ['check_in','checkin','done']) {
         if (typeof data[key] === 'boolean') { checked = data[key]; break; }
@@ -509,6 +536,7 @@ async function tryReadCheckinStatus(site, account, signal, protocol, noRefresh =
     }
     let problem = '';
     if (data.enabled === false || data.admin_disabled === true) problem = '此站点暂未开放签到。';
+    else if ((pair.xingchi || pair.jarvis) && checked === null) problem = '站点未返回可识别的今日签到状态，请核对接口或在网页签到。';
     else if (data.turnstile_required || data.captcha_required || data.requires_verification) problem = '请在站点页面完成人工验证和签到。';
     else if ([data.eligible, data.tokens_met, data.can_checkin, data.can_check_in].includes(false)) problem = '当前账号暂不满足领取条件，请到站点查看。';
     let satisfied = false;
@@ -520,15 +548,15 @@ async function tryReadCheckinStatus(site, account, signal, protocol, noRefresh =
         if (satisfied) problem = data.claimed_today ? '今日每日额度已领取。' : '当前余额已满，无需补领。';
       }
     }
-    if (checked === null && (data.can_check_in === true || data.can_checkin === true)) checked = false;
+    if (checked === null && !pair.xingchi && (data.can_check_in === true || data.can_checkin === true)) checked = false;
     if (checked === null && !problem) return { status, checked:null, problem:'站点未返回明确的今日签到状态，请核对接口或在网页签到。' };
-    const json = pair.json || (pair.post === '/api/v1/redeem/checkin' && Array.isArray(data.rewards) && data.streak_day != null);
+    const json = pair.json || pair.xingchi || (pair.post === '/api/v1/redeem/checkin' && Array.isArray(data.rewards) && data.streak_day != null);
     return { status, checked, problem:checked === true ? '' : problem, satisfied,
       topUp:pair.topUp === true, topUpClaimed:pair.topUp === true && data.claimed_today === true,
       protocol:{ ...pair, json }, balance:pair.topUp ? finite(data.balance) : null };
   }
   return { status, checked:null, skippedMutatingRoute:!pairs.length,
-    problem:pairs.length ? `未找到兼容的签到状态接口（HTTP ${status}），请在站点设置中填写状态和签到路径。` : '' };
+    problem:nonJsonProblem || (pairs.length ? `未找到兼容的签到状态接口（HTTP ${status}），请在站点设置中填写状态和签到路径。` : '') };
 }
 
 async function refreshPanelAccount(site, account, send) {
@@ -606,7 +634,8 @@ function authHeaders(account) {
   const result = {};
   const credential = account._credential;
   if (account.authType === 'none') return result;
-  if (account._protocol === 'anthropic') {
+  if (account._forceBearer) result.Authorization = /^Bearer\s/i.test(credential) ? credential : `Bearer ${credential}`;
+  else if (account._protocol === 'anthropic') {
     result['x-api-key'] = credential;
     result['anthropic-version'] = '2023-06-01';
   } else if (account.authType === 'cookie') result.Cookie = credential;
@@ -638,10 +667,30 @@ function modelUrl(site) {
   return site.modelsBase.endsWith('/v1') ? `${site.modelsBase}/models` : site.modelsBase;
 }
 
+async function modelCredential(site, source) {
+  if (source.useLoginTokenForModels) {
+    if (source.authType === 'cookie') throw new Error('Cookie 登录态不能作为模型 Bearer Token');
+    if (!source.credentialSaved) throw new Error('请先保存网页登录 Bearer 令牌');
+    const credentials = credentialParts(await loadCredential(vaultId(site, source)));
+    if (!credentials.accessToken || !/^[\x21-\x7e]+$/.test(credentials.accessToken)) throw new Error('网页登录令牌格式无效，不能用于模型调用');
+    return credentials.accessToken;
+  }
+  if (!source.modelKeySaved) throw new Error('请在账号设置中填写独立的模型 API Key，或启用网页登录令牌用于模型调用');
+  return loadCredential(vaultId(site, source) + '.models');
+}
+
 async function modelAccount(site, source) {
   if (!source.enabled || !site.enabled) throw new Error('站点或账号已停用');
-  if (!source.modelKeySaved) throw new Error('请在账号设置中填写独立的模型 API Key');
-  return { ...source, userId: '', authType: 'bearer', _credential: await loadCredential(vaultId(site, source) + '.models') };
+  return { ...source, userId: '', authType: 'bearer', _forceBearer:source.useLoginTokenForModels === true,
+    _credential: await modelCredential(site, source) };
+}
+
+async function loadKeyCredential(site, keyInfo) {
+  if (keyInfo.credentialType !== 'login-token') return loadCredential(keyInfo.secretRef);
+  const accountId = keyInfo.legacyAccountId || keyInfo.ownerAccountId || keyInfo.accountId;
+  const account = site.accounts.find(item => item.id === accountId);
+  if (!account || !account.useLoginTokenForModels) throw new Error('网页登录令牌模型授权已关闭');
+  return modelCredential(site, account);
 }
 
 async function configuredQuota(site, account, signal) {
@@ -739,11 +788,19 @@ async function runCheckin(site, source, options, signal) {
     return stop('error', panelFailure(response,'签到请求失败'));
   }
   let after = null;
+  const singleStatusProtocol = protocol?.xingchi === true || protocol?.jarvis === true;
   if (!signal.aborted && (protocol || interpreted.status === 'success')) {
-    try { after = await readStatus(site, account, signal, protocol); }
-    catch { /* A lost response must not trigger a second claim. */ }
+    if (singleStatusProtocol) {
+      after = await tryReadCheckinStatus(site, { ...account, userId:current.userId }, signal, protocol, true);
+    } else {
+      try { after = await readStatus(site, account, signal, protocol); }
+      catch { /* A lost response must not trigger a second claim. */ }
+    }
   }
-  if (ambiguous || duplicate || (isSub && protocol && after?.checkin !== true)) {
+  if (singleStatusProtocol) {
+    if (!after || after.checked !== true) return stop('unknown', '请求已发出，站点尚未确认今日已签。请先刷新状态，未重复提交。');
+    if (ambiguous || duplicate || interpreted.status !== 'success') interpreted = {status:'already',reward:0,message:'回读确认今日已签到，未重复记账'};
+  } else if (ambiguous || duplicate || (isSub && protocol && after?.checkin !== true)) {
     if (after?.checkin !== true) return stop('unknown', '请求已发出，站点尚未确认今日已签。请先刷新状态，未重复提交。');
     interpreted = {status:'already',reward:0,message:'回读确认今日已签到，未重复记账'};
   }
@@ -797,9 +854,9 @@ function interpretCheckin(response) {
   if ([root, data].some(value => value?.error || value?.success === false || (value?.code !== undefined && value.code !== 0 && value.code !== '0'))) {
     return { status:'error', message:panelFailure(response,'站点返回签到失败') };
   }
-  const explicit = root.success === true || root.code === 0 || root.code === '0' || data?.success === true || data?.code === 0 || data?.checked_in === true || hasReward || /签到成功|check.?in.*success|successfully/i.test(message);
+  const explicit = root.success === true || root.code === 0 || root.code === '0' || data?.success === true || data?.code === 0 || data?.checked_in === true || Boolean(isRecord(data.status) && data.status.claimed_today) || hasReward || /签到成功|check.?in.*success|successfully/i.test(message);
   if (!explicit) return { status:'unknown', message:'响应中未找到明确的签到成功标记，未自动重试' };
-  const reward = finite(rewardSource);
+  const reward = finite(rewardSource ?? (isRecord(data.status) ? data.status.quota_awarded : null));
   return { status:'success', unit:quotaSource != null || (moneySource == null && data?.quota != null) ? 'quota' : 'currency',
     reward:reward !== null && reward >= 0 ? reward : null, message:'站点已确认签到成功' };
 }
@@ -876,7 +933,7 @@ function publicState(state) {
     modelKeyHealth:site.modelKeyHealth, modelKeys:site.modelKeys.map(({secretRef,...key})=>({...key})),
     accounts: site.accounts.map(account => ({
       id: account.id, name: account.name, userId: account.userId, authType: account.authType,
-      credentialSaved: account.credentialSaved, modelKeySaved: account.modelKeySaved, modelKeyId:account.modelKeyId, routed: account.routed,
+      credentialSaved: account.credentialSaved, modelKeySaved: account.modelKeySaved, useLoginTokenForModels:account.useLoginTokenForModels, modelKeyId:account.modelKeyId, routed: account.routed,
       latencyMs: account.generationLatencyMs ?? account.latencyMs, catalogLatencyMs: account.catalogLatencyMs,
       generationLatencyMs: account.generationLatencyMs, enabled: account.enabled, checkedDate: account.checkedDate,
       lastBalance: account.lastBalance, totalIncome: account.totalIncome, balanceUpdatedAt: account.balanceUpdatedAt,
@@ -981,10 +1038,10 @@ async function fetchModels(options = {}) {
   if (options.siteId && !state.sites.some(site => site.id === options.siteId)) throw new Error('找不到指定站点');
   const output = [];
   for (const site of state.sites.filter(site => site.enabled && (!options.siteId || site.id === options.siteId))) {
-    const selectedKeys = site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&(!options.accountId||key.ownerAccountId===options.accountId||key.legacyAccountId===options.accountId));
+    const selectedKeys = site.modelKeys.filter(key=>key.enabled&&!key.invalid&&(!options.accountId||key.ownerAccountId===options.accountId||key.legacyAccountId===options.accountId));
     for (const keyInfo of selectedKeys) {
       try {
-        const account = {_credential:await loadCredential(keyInfo.secretRef),authType:keyInfo.protocol==='anthropic'?'none':'bearer',_protocol:keyInfo.protocol,_clientProfile:keyInfo.clientProfile};
+        const account = {_credential:await loadKeyCredential(site,keyInfo),authType:'bearer',_forceBearer:keyInfo.credentialType==='login-token',_protocol:keyInfo.protocol,_clientProfile:keyInfo.clientProfile};
         const start = Date.now();
         const response = await requestJson(site, account, keyInfo.protocol==='anthropic'?`${site.modelsBase}/models`:modelUrl(site), { method: 'GET' });
         if (!response.ok || !isRecord(response.json) && !Array.isArray(response.json)) throw apiError(response, '模型列表请求失败');
@@ -1176,7 +1233,7 @@ async function updateSiteOptions(params) {
     site.retryServerErrors = site.retryServerErrors === true;
     site.keyStrategy = ['order','round','priority','weighted','latency'].includes(site.keyStrategy) ? site.keyStrategy || 'priority' : 'priority';
     site.contextPolicy = normalizeContextPolicy(site.contextPolicy);
-    site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&account.modelKeySaved):true);
+    site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&(account.modelKeySaved||account.useLoginTokenForModels&&account.credentialSaved)):true);
     return uiPublicState(state);
   });
 }
@@ -1226,7 +1283,7 @@ function loginStamp(site, accountId) {
     checkinStatusPath:site.checkinStatusPath,checkinPath:site.checkinPath,enabled:site.enabled,
     account:account ? {id:account.id,name:account.name,userId:account.userId,authType:account.authType,
       enabled:account.enabled,routed:account.routed,vaultRef:account.vaultRef,
-      credentialSaved:account.credentialSaved,modelKeySaved:account.modelKeySaved} : null});
+      credentialSaved:account.credentialSaved,modelKeySaved:account.modelKeySaved,useLoginTokenForModels:account.useLoginTokenForModels} : null});
 }
 
 function assertLoginImport(capture, site) {
@@ -1310,7 +1367,9 @@ async function saveLogin(params) {
     assertLoginImport(capture,site);
     const account = capture.preview.accountId ? findAccount({sites:[site]},site.id,capture.preview.accountId) :
       {name:text(params.name || capture.preview.name,'账号名称',100),enabled:true,routed:false};
-    return await saveAccount({siteId:site.id,account:{...account,authType:capture.preview.authType,userId:capture.preview.userId},credential:capture.credential},capture);
+    const useLoginTokenForModels = account.modelKeySaved ? account.useLoginTokenForModels : capture.preview.authType !== 'cookie';
+    return await saveAccount({siteId:site.id,account:{...account,authType:capture.preview.authType,userId:capture.preview.userId,
+      useLoginTokenForModels,routed:account.modelKeySaved ? account.routed : useLoginTokenForModels},credential:capture.credential},capture);
   } finally {
     clearTimeout(capture.timer);
     loginCaptures.delete(capture.id);
@@ -1385,12 +1444,15 @@ async function saveAccountUnlocked(params, loginImport = null) {
     replaceVault = !old || !!rawCredential || !!key || params.clearModelKey === true;
     const userId = site.family === 'sub2api' ? (old?.userId || verified?.userId || incoming.userId || '') : incoming.userId ?? old?.userId;
     const identityChanged = !loginImport && !!old && String(userId || '') !== old.userId;
-    const account = normalizeAccount({ ...old, name:incoming.name, userId, authType:incoming.authType ?? old?.authType,
-      enabled:incoming.enabled, routed:incoming.routed, id:accountId, vaultRef:replaceVault ? randomId() : old.vaultRef,
+    const authType = incoming.authType ?? old?.authType ?? 'bearer';
+    const useLoginTokenForModels = incoming.useLoginTokenForModels ?? (rawCredential && !old?.modelKeySaved && authType !== 'cookie');
+    const account = normalizeAccount({ ...old, name:incoming.name, userId, authType,
+      enabled:incoming.enabled, routed:incoming.routed, useLoginTokenForModels,
+      id:accountId, vaultRef:replaceVault ? randomId() : old.vaultRef,
       credentialSaved: !!rawCredential || old?.credentialSaved,
       modelKeySaved: !!key || (!params.clearModelKey && old?.modelKeySaved) });
     if (verified && String(verified.userId || '') !== String(account.userId || '')) throw new Error('站点返回的面板账号 ID 与当前账号不符，请核对站点和账号。');
-    if (incoming.routed && !account.modelKeySaved) throw new Error('加入网关需要独立的模型 API Key');
+    if (incoming.routed && !account.modelKeySaved && !account.useLoginTokenForModels) throw new Error('加入网关需要独立的模型 API Key，或启用网页登录令牌用于模型调用');
     if (account.routed && !/^https:\/\/.*\/v1(?:\/models)?$/.test(site.modelsBase)) throw new Error('网关需要 HTTPS 且以 /v1 结尾的模型基址');
     const id = vaultId(site, account);
     try {
@@ -1413,7 +1475,8 @@ async function saveAccountUnlocked(params, loginImport = null) {
       if (stagedVault) await Promise.all([deleteCredential(stagedVault),deleteCredential(stagedVault + '.models')].map(task => task.catch(() => {})));
       throw error;
     }
-    if (key || params.clearModelKey || identityChanged) {
+    const modelAuthChanged = !!old && old.useLoginTokenForModels !== account.useLoginTokenForModels;
+    if (key || params.clearModelKey || identityChanged || modelAuthChanged) {
       account.models = [];
       account.catalogLatencyMs = null;
       account.generationLatencyMs = null;
@@ -1634,13 +1697,13 @@ async function routes() {
     if (!base.startsWith('https://') || !base.endsWith('/v1')) continue;
     for (const keyInfo of site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&key.cooldownUntil<=Date.now()&&(!key.ownerAccountId||site.accounts.some(account=>account.id===key.ownerAccountId&&account.enabled)))) {
       try {
-        const key = await loadCredential(keyInfo.secretRef);
+        const key = await loadKeyCredential(site,keyInfo);
         const targetAccount=site.accounts.find(account=>account.id===keyInfo.ownerAccountId||account.id===keyInfo.legacyAccountId);
         list.push({siteId:site.id,providerId:site.id,accountId:keyInfo.ownerAccountId||keyInfo.legacyAccountId||keyInfo.id,siteName:site.name,accountName:keyInfo.label||site.name,
           keyId:keyInfo.id,keyLabel:keyInfo.label,base,key,models:keyInfo.models.length?keyInfo.models:targetAccount?.models||[],
           generationLatencyMs:keyInfo.stats.lastLatencyMs,latencyMs:keyInfo.stats.lastLatencyMs??Infinity,protocol:keyInfo.protocol||site.upstreamProtocol,
           clientProfile:keyInfo.clientProfile||site.clientProfile,strategy:keyInfo.strategy||site.keyStrategy,weight:keyInfo.weight,priority:keyInfo.priority,
-          cooldownUntil:keyInfo.cooldownUntil,contextPolicy:site.contextPolicy,retryServerErrors:site.retryServerErrors,allowCrossProviderFallback:site.allowCrossProviderFallback});
+          cooldownUntil:keyInfo.cooldownUntil,forceBearer:keyInfo.credentialType==='login-token',contextPolicy:site.contextPolicy,retryServerErrors:site.retryServerErrors,allowCrossProviderFallback:site.allowCrossProviderFallback});
       } catch { /* Skip missing secrets. */ }
     }
   }
@@ -1895,6 +1958,7 @@ const uiHandlers = {
       const site = findSite(state, siteId);
       const account = findAccount(state, siteId, accountId);
       account.credentialSaved = false;
+      account.useLoginTokenForModels = false;
       account.routed = false;
       account.checkedDate = '';
       return {vaultId:vaultId(site, account)};

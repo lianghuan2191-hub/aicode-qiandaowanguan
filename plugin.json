@@ -6,12 +6,12 @@
     "default": "Check-in Gateway",
     "zh-CN": "签到网关"
   },
-  "version": "1.4.1",
+  "version": "1.4.2",
   "publisher": "lianghuan2191-hub",
   "repository": "https://github.com/lianghuan2191-hub/aicode-qiandaowanguan",
   "description": {
-    "default": "A local multi-site check-in dashboard for New API, Veloera, One API, Sub2API and compatible relay sites. The optional loopback OpenAI relay only uses separate upstream model keys explicitly opted into routing.",
-    "zh-CN": "多站点签到、余额与收益账本、定时任务、悬浮统计和 WebDAV 加密备份。可选本机 OpenAI 兼容网关，支持多上游顺序、轮询或低延迟路由。"
+    "default": "A local multi-site check-in dashboard for New API, Veloera, One API, Sub2API and compatible relay sites. The optional loopback OpenAI relay uses model keys or explicitly enabled Bearer login tokens.",
+    "zh-CN": "多站点签到、余额与收益账本、定时任务、悬浮统计和 WebDAV 加密备份。可选本机 OpenAI 兼容网关，支持模型 Key 或显式启用的网页登录 Bearer 令牌。"
   },
   "license": "MIT",
   "icon": "icons/mark.png",

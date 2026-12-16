@@ -55,6 +55,17 @@ test('legacy metadata isolates model credentials from auth credentials', () => {
   assert.equal(Object.hasOwn(keys[0], 'secret'), false);
 });
 
+test('explicit model-token reuse routes the encrypted account bearer credential', () => {
+  const reused = account('token-user', {modelKeySaved:false,useLoginTokenForModels:true,credentialSaved:true,authType:'bearer',vaultRef:'vault-token'});
+  const keys = normalizeSiteKeys(site,[reused]);
+  assert.equal(keys.length,1);
+  assert.equal(keys[0].secretRef,'vault-token');
+  assert.equal(keys[0].credentialType,'login-token');
+  assert.deepEqual(normalizeSiteKeys({...site,modelKeys:keys},[reused]),keys);
+  assert.equal(normalizeSiteKeys(site,[{...reused,credentialSaved:false}]).length,0);
+  assert.equal(normalizeSiteKeys(site,[{...reused,authType:'cookie'}]).length,0);
+});
+
 test('legacy secretRef always points to the existing account model key path', () => {
   const keys = normalizeSiteKeys({...site, modelKeys: [
     {id: 'legacy-one', legacy: true, legacyAccountId: 'one', secretRef: 'provider.alpha.legacy-one'}

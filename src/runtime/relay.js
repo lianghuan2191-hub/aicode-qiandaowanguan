@@ -62,7 +62,7 @@ function modelIndex(routes, token) {
       models: Array.isArray(item.models) ? item.models.slice(0, 300) : [],
       cooldownUntil: Number.isSafeInteger(item.cooldownUntil) && item.cooldownUntil > 0 ? item.cooldownUntil : 0,
       contextPolicy: item.contextPolicy || null, retryServerErrors: item.retryServerErrors !== false,
-      allowCrossProviderFallback: item.allowCrossProviderFallback === true };
+      forceBearer:item.forceBearer === true, allowCrossProviderFallback: item.allowCrossProviderFallback === true };
     for (const model of new Set(item.models)) {
       if (typeof model !== 'string' || !model.trim()) continue;
       if (!index.has(model)) index.set(model, []);
@@ -526,7 +526,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
 
   function headersFor(req, route, accept, codex) {
     const protocol = route.protocol || 'auto';
-    const headers = protocol === 'anthropic' ? anthropicHeaders({stream:accept === 'text/event-stream',apiKey:route.key}) : { Authorization: `Bearer ${route.key}`, 'Content-Type': 'application/json', Accept: accept };
+    const headers = protocol === 'anthropic' && !route.forceBearer ? anthropicHeaders({stream:accept === 'text/event-stream',apiKey:route.key}) : { Authorization: `Bearer ${route.key}`, 'Content-Type': 'application/json', Accept: accept };
     for (const [name, value] of Object.entries(req.headers)) {
       if (FORWARD_HEADER.test(name) && typeof value === 'string' && value.length <= 512) headers[name] = value;
     }

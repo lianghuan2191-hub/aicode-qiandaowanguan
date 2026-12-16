@@ -165,7 +165,7 @@ test('gateway request logs filter by status and text, and export only through th
   f.page.renderGateway();
   assert.match(f.node('view').innerHTML,/req-success/);
   assert.match(f.node('view').innerHTML,/req-failed/);
-  assert.doesNotMatch(f.node('view').innerHTML,/authorization|Bearer/);
+  assert.doesNotMatch(f.node('view').innerHTML,/Bearer\s+(?:secret|[a-z0-9_-]{20,})/i);
   f.page.model.requestStatus='failed';
   assert.deepEqual(f.page.filteredGatewayLogs(f.page.model.state.gateway.recent).map(item=>item.requestId),['req-failed']);
   f.page.model.requestStatus='all';f.page.model.requestSearch='claude';

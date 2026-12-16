@@ -7,7 +7,7 @@ const api = require('../src/runtime/main.js');
 
 const siteBase = { id:'demo', name:'Demo', baseUrl:'https://demo.example', family:'auto', enabled:true };
 const account = { id:'main', name:'Main', authType:'bearer', enabled:true, credentialSaved:true, vaultRef:'0123456789abcdef0123456789abcdef' };
-const response = (fixture) => ({status:fixture.status,body:JSON.stringify(fixture.body),headers:{},truncated:false});
+const response = (fixture) => { const body=fixture.body ?? fixture; const parsed=typeof body==='string'?body:JSON.stringify(body); let json; try { json=JSON.parse(parsed); } catch {} return {ok:fixture.status>=200&&fixture.status<300,status:fixture.status,body:parsed,json,headers:{},truncated:false}; };
 
 function fixtureHost({http, state, secrets = {}, readError = null} = {}) {
   let stateText = JSON.stringify(state || (() => { const s=api.emptyState(); s.sites=[api.normalizeSite({...siteBase,accounts:[account]})]; return s; })());
@@ -82,6 +82,157 @@ test('401 refresh-token JSON is refreshed and persisted on account save',async()
     const stored=[...wrapped.vault.values()].map(value=>{try{return JSON.parse(value)}catch{return null}}).find(value=>value?.accessToken==='new');
     assert.ok(stored);assert.equal(stored.refreshToken,'refresh-new');
   }finally{uninstall();}
+});
+
+test('browser bearer credential can be enabled as the account model key and is sent in Authorization',async()=>{
+  const s=api.emptyState();
+  s.sites=[api.normalizeSite({...siteBase,family:'newapi',accounts:[{...account,name:'Web login',credentialSaved:false}]})];
+  const token='browser-auth-token';
+  let stateText=JSON.stringify(s);
+  const vault=new Map();
+  const calls=[];
+  const host=async(method,params)=>{
+    calls.push({method,params});
+    if(method==='host.fs.read')return {content:stateText,size:Buffer.byteLength(stateText)};
+    if(method==='host.fs.write'){stateText=params.content;return {ok:true};}
+    if(method==='host.fs.stat')return {exists:true};
+    if(method==='host.secrets.get')return {value:vault.get(params.key)||''};
+    if(method==='host.secrets.set'){vault.set(params.key,params.value);return {ok:true};}
+    if(method==='host.secrets.delete'){vault.delete(params.key);return {ok:true};}
+    if(method==='host.http.request'){
+      if(params.url.endsWith('/api/user/self'))return response({status:200,body:{success:true,data:{id:'7',username:'Web login',balance:10}}});
+      if(params.url.endsWith('/v1/models'))return {status:200,body:JSON.stringify({data:[{id:'model-a'}]}),headers:{},truncated:false};
+      return {status:404,body:'{}',headers:{},truncated:false};
+    }
+    throw new Error('unexpected '+method);
+  };
+  install({host});
+  try{
+    const saved=await api.uiHandlers['ui.saveAccount']({siteId:'demo',account:{id:'main',name:'Web login',authType:'bearer',enabled:true,routed:true,useLoginTokenForModels:true},credential:token});
+    assert.equal(saved.account.useLoginTokenForModels,true);
+    assert.equal(saved.account.modelKeySaved,false);
+    assert.ok(!JSON.stringify(saved).includes(token));
+    const route=api.fetchModels({siteId:'demo',accountId:'main'});
+    const result=await route;
+    assert.equal(result.results[0].status,'ok',JSON.stringify(result.results[0]));
+    const request=calls.find(call=>call.method==='host.http.request'&&call.params.url.endsWith('/v1/models'));
+    assert.equal(request.params.headers.Authorization,'Bearer '+token);
+    assert.equal(vault.get('checkin-gateway.account.'+saved.account.vaultRef),token);
+  }finally{uninstall();}
+});
+
+test('login credentials are never accepted as model bearer tokens when auth type is cookie',async()=>{
+  const s=api.emptyState();
+  s.sites=[api.normalizeSite({...siteBase,accounts:[{...account,authType:'cookie',credentialSaved:true,useLoginTokenForModels:true}]})];
+  assert.equal(s.sites[0].accounts[0].useLoginTokenForModels,false);
+  assert.equal(s.sites[0].modelKeys.length,0);
+});
+
+test('Xingchi Sub2API check-in status is parsed from claimed_today or last_checkin_date',async()=>{
+  const today=api.today?api.today():new Date().toISOString().slice(0,10);
+  const yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  let afterClaim=false;
+  const s=api.emptyState();s.sites=[api.normalizeSite({...siteBase,baseUrl:'https://xingchiapi.com',family:'sub2api',accounts:[{...account,userId:'59767'}]})];
+  const wrapped=fixtureHost({state:s,secrets:{['checkin-gateway.account.'+account.vaultRef]:'xingchi-token'},http:async params=>{
+    const p=new URL(params.url).pathname;
+    if(p==='/api/v1/auth/me')return response({status:200,body:{code:0,data:{id:'59767',username:'fixture',balance:1000}}});
+    if(p==='/api/v1/user/checkin'){
+      if(params.method==='GET')return response({status:200,body:{code:0,message:'success',data:{enabled:true,amount:300,claimed_today:afterClaim,today,last_checkin_date:afterClaim?today:yesterday}}});
+      afterClaim=true;
+      return response({status:200,body:{code:0,message:'success',data:{amount:300,status:{claimed_today:true,today}}}});
+    }
+    throw new Error('unexpected '+params.url);
+  }});
+  install(wrapped);
+  try{
+    const refresh=await api.uiHandlers['ui.refresh']({siteId:'demo',accountId:'main'});
+    assert.equal(refresh.results[0].status,'ok');assert.equal(refresh.results[0].checkin,false);assert.equal(refresh.results[0].message,undefined);
+    const checkin=await api.toolHandlers['tools.checkin']({siteId:'demo',accountId:'main'});
+    assert.equal(checkin.results[0].status,'success');assert.equal(checkin.results[0].balance,1000);
+  }finally{uninstall();}
+});
+
+test('Xingchi claims today when last_checkin_date equals current date',async()=>{
+  const today=new Date().toISOString().slice(0,10);
+  const s=api.emptyState();s.sites=[api.normalizeSite({...siteBase,baseUrl:'https://xingchiapi.com',family:'sub2api',accounts:[{...account,userId:'59767'}]})];
+  const wrapped=fixtureHost({state:s,secrets:{['checkin-gateway.account.'+account.vaultRef]:'xingchi-token'},http:async params=>{
+    const p=new URL(params.url).pathname;
+    if(p==='/api/v1/auth/me')return response({status:200,body:{code:0,data:{id:'59767',username:'fixture',balance:1000}}});
+    if(p==='/api/v1/user/checkin')return response({status:200,body:{code:0,message:'success',data:{enabled:true,amount:300,today,last_checkin_date:today}}});
+    throw new Error('unexpected '+params.url);
+  }});
+  install(wrapped);
+  try{const refresh=await api.uiHandlers['ui.refresh']({siteId:'demo',accountId:'main'});assert.equal(refresh.results[0].checkin,true);}finally{uninstall();}
+});
+
+test('known Sub2API hosts saved under auto family use Sub2API profile and check-in endpoints',()=>{
+  const site=api.normalizeSite({id:'demo',name:'Xingchi',baseUrl:'https://xingchiapi.com',family:'auto',profilePath:'/api/user/self'});
+  assert.equal(site.family,'sub2api');
+  assert.equal(site.profilePath,'/api/v1/auth/me');
+  assert.equal(api.normalizeSite({id:'demo',name:'Jarvis',baseUrl:'https://jarvisai.to',family:'auto'}).family,'sub2api');
+});
+
+test('saved SPA page routes are ignored for built-in API protocols',()=>{
+  const xingchi=api.normalizeSite({...siteBase,baseUrl:'https://xingchiapi.com',family:'sub2api',checkinStatusPath:'/dashboard',checkinPath:'/redeem'});
+  assert.equal(xingchi.checkinStatusPath,'');assert.equal(xingchi.checkinPath,'');
+  const customApi=api.normalizeSite({...siteBase,family:'sub2api',checkinStatusPath:'/perks/api/status',checkinPath:'/api/v1/user/checkin'});
+  assert.equal(customApi.checkinStatusPath,'/perks/api/status');assert.equal(customApi.checkinPath,'/api/v1/user/checkin');
+  const custom=api.normalizeSite({...siteBase,family:'custom',checkinStatusPath:'/custom-status',checkinPath:'/custom-claim'});
+  assert.equal(custom.checkinStatusPath,'/custom-status');assert.equal(custom.checkinPath,'/custom-claim');
+});
+
+test('Casa uses its redeem API status endpoint after clearing a saved page route',async()=>{
+  const s=api.emptyState();s.sites=[api.normalizeSite({...siteBase,baseUrl:'https://apikey.casa',family:'sub2api',checkinStatusPath:'/redeem',accounts:[{...account,userId:'3071'}]})];
+  const wrapped=fixtureHost({state:s,secrets:{['checkin-gateway.account.'+account.vaultRef]:'token'},http:async params=>{
+    const p=new URL(params.url).pathname;
+    if(p==='/api/v1/auth/me')return response({status:200,body:{code:0,data:{id:'3071',username:'fixture',balance:100}}});
+    if(p==='/api/v1/redeem/checkin')return response({status:200,body:{code:0,data:{checked_in:false,reward:1,date:'20261216'}}});
+    throw new Error('unexpected '+params.url);
+  }});
+  install(wrapped);
+  try{
+    const refresh=await api.uiHandlers['ui.refresh']({siteId:'demo',accountId:'main'});
+    assert.equal(refresh.results[0].status,'ok');assert.equal(refresh.results[0].checkin,false);
+    assert.ok(!wrapped.calls.some(call=>call.method==='host.http.request'&&new URL(call.params.url).pathname==='/redeem'));
+    assert.ok(wrapped.calls.some(call=>call.method==='host.http.request'&&new URL(call.params.url).pathname==='/api/v1/redeem/checkin'));
+  }finally{uninstall();}
+});
+
+test('Jarvis uses its perks API for status and check-in when the saved route was /keys',async()=>{
+  const site=api.normalizeSite({...siteBase,baseUrl:'https://jarvisai.to',family:'sub2api',checkinStatusPath:'/keys',accounts:[{...account,userId:'1980'}]});
+  const s=api.emptyState();s.sites=[site];let afterClaim=false;
+  const wrapped=fixtureHost({state:s,secrets:{['checkin-gateway.account.'+account.vaultRef]:'token'},http:async params=>{
+    const p=new URL(params.url).pathname;
+    if(p==='/api/v1/auth/me')return response({status:200,body:{code:0,data:{id:'1980',username:'fixture',balance:0}}});
+    if(p==='/perks/api/status')return response({status:200,body:{user:{id:1980,name:'fixture'},checkin:{done:afterClaim,amount:300,streak:afterClaim?2:1}}});
+    if(p==='/perks/api/checkin'){afterClaim=true;return response({status:200,body:{amount:300,streak:2}});}
+    throw new Error('unexpected '+params.url);
+  }});
+  install(wrapped);
+  try{
+    const refresh=await api.uiHandlers['ui.refresh']({siteId:'demo',accountId:'main'});
+    assert.equal(refresh.results[0].status,'ok');assert.equal(refresh.results[0].checkin,false);
+    const checkin=await api.toolHandlers['tools.checkin']({siteId:'demo',accountId:'main'});
+    assert.equal(checkin.results[0].status,'success');assert.equal(checkin.results[0].reward,300);
+    const post=wrapped.calls.find(call=>call.method==='host.http.request'&&new URL(call.params.url).pathname==='/perks/api/checkin');
+    assert.ok(post);assert.equal(post.params.body,undefined);
+    assert.ok(!wrapped.calls.some(call=>call.method==='host.http.request'&&new URL(call.params.url).pathname==='/keys'));
+  }finally{uninstall();}
+});
+
+test('non-JSON 200 status candidate falls through to the next compatible endpoint',async()=>{
+  const s=api.emptyState();s.sites=[api.normalizeSite({...siteBase,baseUrl:'https://relay.example',family:'sub2api',accounts:[{...account,userId:'7'}]})];
+  const html='<!doctype html><html><body>app</body></html>';
+  const wrapped=fixtureHost({state:s,secrets:{['checkin-gateway.account.'+account.vaultRef]:'token'},http:async params=>{
+    const p=new URL(params.url).pathname;
+    if(p==='/api/v1/auth/me')return response({status:200,body:{code:0,data:{id:'7',username:'fixture',balance:1000}}});
+    if(p==='/api/v1/redeem/checkin/status')return response({status:200,body:html});
+    if(p==='/api/v1/user/checkin')return response({status:200,body:{code:0,data:{claimed_today:false}}});
+    if(['/api/v1/user/checkin/status','/api/checkin/status'].includes(p))return response({status:404,body:{message:'not found'}});
+    return response({status:404,body:{message:'not found'}});
+  }});
+  install(wrapped);
+  try{const refresh=await api.uiHandlers['ui.refresh']({siteId:'demo',accountId:'main'});assert.equal(refresh.results[0].status,'ok');assert.equal(refresh.results[0].checkin,false);}finally{uninstall();}
 });
 
 test('404 status fixture falls through to next read-only endpoint',async()=>{

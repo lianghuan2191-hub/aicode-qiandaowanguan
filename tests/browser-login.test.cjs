@@ -83,6 +83,10 @@ test('script reads only known auth fields, supports nested state and rejects mod
   const value=JSON.parse(vm.runInNewContext(loginScript(origin),{location:{origin},window:{localStorage:storage,sessionStorage:{getItem:()=>null}},document:{cookie}}));
   assert.ok(value.candidates.some(item=>item.accessToken===storedToken&&item.refreshToken===refreshToken));
   assert.ok(value.candidates.some(item=>item.accessToken==='nested-access'));
+  const authTokenValue=JSON.parse(vm.runInNewContext(loginScript(origin),{location:{origin},document:{cookie:''},window:{
+    sessionStorage:{getItem:key=>key==='auth_token'?'web-auth-token':null},localStorage:{getItem:()=>null}
+  }}));
+  assert.ok(authTokenValue.candidates.some(item=>item.accessToken==='web-auth-token'));
   assert.equal(value.candidates.find(item=>item.authType==='cookie').userId,'42');
   assert.ok(!JSON.stringify(value).includes('must-not-return'));
   assert.ok(!JSON.stringify(value).includes('sk-not-a-panel-key'));
@@ -166,7 +170,8 @@ test('capture previews identity, writes nothing, then saves encrypted access and
   assert.ok(!mock.calls.some(call=>call.method==='host.fs.write'));
   await assert.rejects(api.uiHandlers['ui.saveLogin']({captureId:out.captureId}),/确认/);
   const saved=await api.uiHandlers['ui.saveLogin']({captureId:out.captureId,confirmed:true,name:'My account'});
-  assert.equal(saved.account.name,'My account');assert.equal(saved.account.credentialSaved,true);assert.equal(saved.account.routed,false);
+  assert.equal(saved.account.name,'My account');assert.equal(saved.account.credentialSaved,true);assert.equal(saved.account.useLoginTokenForModels,true);assert.equal(saved.account.routed,true);
+  assert.ok(mock.calls.some(call=>call.method==='host.http.request'&&call.params.headers.Authorization===`Bearer ${storedToken}`));
   const secret=[...mock.vault.values()][0];assert.deepEqual(JSON.parse(secret),{accessToken:storedToken,refreshToken});
   assert.ok(!JSON.stringify(saved).includes(storedToken));assert.ok(!JSON.stringify(mock.state).includes(refreshToken));
   const backup=await api.uiHandlers['ui.export']({includeCredentials:false});
