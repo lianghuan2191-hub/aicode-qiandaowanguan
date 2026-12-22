@@ -103,6 +103,54 @@ test('relay retries same-provider key on 401 and reports failure to key pool', a
   } finally { await relay.stop(); }
 });
 
+test('relay global route strategy overrides per-route strategy', async () => {
+  const requests=[];
+  const relay=createRelay({
+    port:0,
+    strategy:()=> 'round',
+    routes:async()=>[
+      {siteId:'site',providerId:'site',accountId:'a1',keyId:'k1',base:'https://up.test/v1',key:'key-a',models:['m'],strategy:'priority',priority:0},
+      {siteId:'site',providerId:'site',accountId:'a2',keyId:'k2',base:'https://up.test/v1',key:'key-b',models:['m'],strategy:'priority',priority:100}
+    ],
+    fetchImpl:async(url,options)=>{
+      requests.push(options.headers.Authorization);
+      return new Response(JSON.stringify({id:'r1',choices:[{message:{role:'assistant',content:'ok'},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});
+    }
+  });
+  try{
+    const started=await relay.start('local-key');
+    for(let i=0;i<2;i++){
+      const response=await fetch(started.baseUrl+'/chat/completions',{method:'POST',headers:{authorization:'Bearer local-key','content-type':'application/json'},body:JSON.stringify({model:'m',messages:[{role:'user',content:'x'}]})});
+      assert.equal(response.status,200);
+      await response.text();
+    }
+    assert.deepEqual(requests,['Bearer key-a','Bearer key-b']);
+  }finally{await relay.stop();}
+});
+
+test('relay inherit strategy uses the route strategy when no global override is set', async () => {
+  let authorization='';
+  const relay=createRelay({
+    port:0,
+    strategy:()=> 'inherit',
+    routes:async()=>[
+      {siteId:'site',providerId:'site',accountId:'a1',keyId:'k1',base:'https://up.test/v1',key:'key-a',models:['m'],strategy:'priority',priority:100},
+      {siteId:'site',providerId:'site',accountId:'a2',keyId:'k2',base:'https://up.test/v1',key:'key-b',models:['m'],strategy:'priority',priority:0}
+    ],
+    fetchImpl:async(url,options)=>{
+      authorization=options.headers.Authorization;
+      return new Response(JSON.stringify({id:'r1',choices:[{message:{role:'assistant',content:'ok'},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});
+    }
+  });
+  try{
+    const started=await relay.start('local-key');
+    const response=await fetch(started.baseUrl+'/chat/completions',{method:'POST',headers:{authorization:'Bearer local-key','content-type':'application/json'},body:JSON.stringify({model:'m',messages:[{role:'user',content:'x'}]})});
+    assert.equal(response.status,200);
+    await response.text();
+    assert.equal(authorization,'Bearer key-b');
+  }finally{await relay.stop();}
+});
+
 test('relay uses Authorization Bearer for explicitly reused login tokens even with Anthropic protocol', async () => {
   let upstreamHeaders;
   const relay = createRelay({

@@ -908,7 +908,11 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const available = candidates.filter(route => route.cooldownUntil <= now).map(route => ({ route, key: asKey(route) }));
     if (!available.length) return [];
     const cursor = cursors.get(model) || 0;
-    const primary = pickKey(available.map(item => item.key), available[0].route.strategy || 'order', cursor);
+    const configuredStrategy = strategy();
+    const routeStrategy = configuredStrategy && configuredStrategy !== 'inherit'
+      ? configuredStrategy
+      : available[0].route.strategy || 'order';
+    const primary = pickKey(available.map(item => item.key), routeStrategy, cursor);
     const primaryProvider = primary?.id ? available.find(item => item.key.id === primary.id).route.providerId : available[0].route.providerId;
     const primaryAllowCross = available.find(item => item.key.id === (primary?.id || ''))?.route.allowCrossProviderFallback === true;
     const pickedId = primary?.id;

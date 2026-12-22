@@ -152,17 +152,28 @@
     $('#view').innerHTML = `<section class="panel"><div class="section-title"><h2>签到收益流水</h2><button class="btn danger small" data-action="clear-ledger">清空流水</button></div><p>已记录 ${entries.length} 笔 · 累计奖励 ${money(total)}</p>${entries.length ? entries.slice(0, 500).map(entry => `<div class="ledger-item"><div><strong>${esc(entry.site)} · ${esc(entry.account)}</strong><small>${esc(entry.date)} ${entry.at ? new Date(entry.at).toLocaleTimeString() : ''}</small></div><span class="reward">+${money(entry.reward)}</span></div>`).join('') : `<div class="empty">签到成功且奖励金额可确认后，记录会出现在这里。</div>`}</section>`;
   }
   function renderModels() {
-    const rows = (model.state.sites || []).flatMap(site => (site.accounts || []).filter(account => account.models?.length).map(account => ({site, account})));
+    const sources = (model.state.sites || []).flatMap(site => (site.modelKeys || [])
+      .filter(key => Array.isArray(key.models) && key.models.length)
+      .map(key => {
+        const account = site.accounts.find(item => item.id === (key.legacyAccountId || key.ownerAccountId));
+        return {site, key, account, sourceId:`${site.id}:${key.id}`, sourceName:key.legacy ? account?.name || key.label : `模型 Key · ${key.label}`};
+      }));
     if (model.modelSite && !model.state.sites.some(site => site.id === model.modelSite)) model.modelSite = '';
     const siteFilter = model.modelSite || '';
-    const accountKeys = new Set(rows.map(({site,account}) => `${site.id}:${account.id}`));
-    if (model.modelAccount && !accountKeys.has(model.modelAccount)) model.modelAccount = '';
-    const accountFilter = model.modelAccount || '';
+    const sourceIds = new Set(sources.map(item => item.sourceId));
+    if (model.modelAccount && !sourceIds.has(model.modelAccount)) model.modelAccount = '';
+    const sourceFilter = model.modelAccount || '';
     const query = (model.modelQuery || '').trim().toLowerCase();
-    const filtered = rows.filter(({site,account}) => (!siteFilter || site.id === siteFilter) && (!accountFilter || `${site.id}:${account.id}` === accountFilter) && account.models.some(name => name.toLowerCase().includes(query)));
+    const filtered = sources.filter(item => (!siteFilter || item.site.id === siteFilter) && (!sourceFilter || item.sourceId === sourceFilter) && item.key.models.some(name => name.toLowerCase().includes(query)));
     const siteOptions = model.state.sites.map(site => `<option value="${esc(site.id)}" ${site.id===siteFilter?'selected':''}>${esc(site.name)}</option>`).join('');
-    const accountOptions = rows.filter(({site}) => !siteFilter || site.id === siteFilter).map(({site,account}) => { const key=`${site.id}:${account.id}`; return `<option value="${esc(key)}" ${key===accountFilter?'selected':''}>${esc(site.name)} · ${esc(account.name)}</option>`; }).join('');
-    $('#view').innerHTML = `<section class="panel"><div class="section-title"><h2>模型实验室</h2><button class="btn primary" data-action="models-all">拉取模型目录</button></div><p>拉取目录仅读取模型名称；生成测试会向所选上游发送一次请求并可能消耗额度，确认后才会执行。</p><div class="form-grid model-filters"><div class="field"><label for="model-search">搜索模型</label><input id="model-search" type="search" value="${esc(model.modelQuery || '')}" placeholder="输入模型名称"></div><div class="field"><label for="model-site-filter">按站点筛选</label><select id="model-site-filter"><option value="">全部站点</option>${siteOptions}</select></div><div class="field"><label for="model-account-filter">按账号筛选</label><select id="model-account-filter"><option value="">全部账号</option>${accountOptions}</select></div></div>${filtered.length ? `<div class="model-list">${filtered.flatMap(({site,account}) => account.models.filter(name => name.toLowerCase().includes(query)).map(name => `<article class="site model-card"><div class="account-name">${esc(name)}</div><div class="account-meta">${esc(site.name)} · ${esc(account.name)}</div><div class="actions"><button class="btn small" data-action="models-account" data-site="${esc(site.id)}" data-account="${esc(account.id)}">刷新目录</button><button class="btn primary small" data-action="test-model" data-site="${esc(site.id)}" data-account="${esc(account.id)}" data-model="${esc(name)}">测试模型</button></div></article>`)).join('')}</div>` : `<div class="empty">${rows.length ? '没有匹配的模型。' : '还没有模型缓存。请为账号配置独立模型 API Key，或启用网页登录 Bearer 令牌用于模型调用，再拉取模型目录。'}</div>`}</section>${renderResults()}`;
+    const sourceOptions = sources.filter(item => !siteFilter || item.site.id === siteFilter).map(item => `<option value="${esc(item.sourceId)}" ${item.sourceId===sourceFilter?'selected':''}>${esc(item.site.name)} · ${esc(item.sourceName)}</option>`).join('');
+    const cards = filtered.flatMap(item => item.key.models.filter(name => name.toLowerCase().includes(query)).map(name => {
+      const disabled = item.key.missingSecret;
+      const kind = item.key.legacy ? '账号模型来源' : '独立模型 Key';
+      const status = disabled ? '<span class="badge fail">缺少密钥</span>' : `<span class="badge good">${esc(kind)}</span>`;
+      return `<article class="site model-card"><div class="account-name">${esc(name)}</div><div class="account-meta">${esc(item.site.name)} · ${esc(item.sourceName)} ${status}</div><div class="actions"><button class="btn small" data-action="models-key" data-site="${esc(item.site.id)}" data-key="${esc(item.key.id)}" ${disabled?'disabled':''}>刷新目录</button><button class="btn primary small" data-action="test-key-model" data-site="${esc(item.site.id)}" data-key="${esc(item.key.id)}" data-model="${esc(name)}" ${disabled?'disabled':''}>测试模型</button></div></article>`;
+    })).join('');
+    $('#view').innerHTML = `<section class="panel"><div class="section-title"><h2>模型实验室</h2><button class="btn primary" data-action="models-all">拉取模型目录</button></div><p>按模型来源显示缓存目录，独立 Key 与账号模型分别统计。拉取目录仅读取模型名称；生成测试会向所选来源发送一次请求并可能消耗额度，确认后才会执行。</p><div class="form-grid model-filters"><div class="field"><label for="model-search">搜索模型</label><input id="model-search" type="search" value="${esc(model.modelQuery || '')}" placeholder="输入模型名称"></div><div class="field"><label for="model-site-filter">按站点筛选</label><select id="model-site-filter"><option value="">全部站点</option>${siteOptions}</select></div><div class="field"><label for="model-account-filter">按模型来源筛选</label><select id="model-account-filter"><option value="">全部来源</option>${sourceOptions}</select></div></div>${cards ? `<div class="model-list">${cards}</div>` : `<div class="empty">${sources.length ? '没有匹配的模型。' : '还没有模型缓存。请为账号配置模型 API Key、网页登录 Bearer 令牌或独立模型 Key，再拉取模型目录。'}</div>`}</section>${renderResults()}`;
     $('#model-search').oninput = event => { const start=event.target.selectionStart,end=event.target.selectionEnd; model.modelQuery=event.target.value; renderModels(); const input=$('#model-search'); input.focus(); input.setSelectionRange(start,end); };
     $('#model-site-filter').onchange = event => { model.modelSite=event.target.value; model.modelAccount=''; renderModels(); };
     $('#model-account-filter').onchange = event => { model.modelAccount=event.target.value; renderModels(); };
@@ -191,11 +202,11 @@
   function renderGateway() {
     const {settings:s, gateway:g, sites} = model.state;
     const keyPool = model.state.keyPool || {active:0,cooling:0,invalid:0,total:0,bySite:[],todayStats:{}};
-    const pools = sites.filter(site => site.enabled && (!s.defaultSiteId || site.id === s.defaultSiteId)).map(site => ({site,keys:(site.modelKeys||[]).filter(key=>key.enabled&&key.routed&&!key.invalid)}));
+    const pools = sites.filter(site => site.enabled && (!s.defaultSiteId || site.id === s.defaultSiteId)).map(site => ({site,keys:(site.modelKeys||[]).filter(key=>key.enabled&&key.routed&&!key.invalid&&!key.missingSecret)}));
     const routes = pools.flatMap(({site,keys}) => keys.map(key => ({site,key})));
     const count = new Set(routes.flatMap(({key}) => key.models || [])).size;
     const defaultSiteOptions = sites.map(site => {
-      const keys = site.enabled ? (site.modelKeys||[]).filter(key=>key.enabled&&key.routed&&!key.invalid) : [];
+      const keys = site.enabled ? (site.modelKeys||[]).filter(key=>key.enabled&&key.routed&&!key.invalid&&!key.missingSecret) : [];
       const models = new Set(keys.flatMap(key => key.models || [])).size;
       const availability = !site.enabled ? '已停用' : `${keys.length} 个 Key · ${models} 个模型`;
       return `<option value="${esc(site.id)}" ${s.defaultSiteId===site.id?'selected':''} ${!site.enabled && s.defaultSiteId!==site.id?'disabled':''}>${esc(site.name)} · ${availability}</option>`;
@@ -209,7 +220,7 @@
       <p>本次运行用量 ${g.usage?.totalTokens?.toLocaleString('zh-CN') ?? '—'} Token · 成功生成 ${g.modelCount || 0} 次，其中 ${g.usage?.reported || 0} 次上报用量</p>
       <div class="actions"><button class="btn small" data-action="gw-url">复制地址</button><button class="btn small" data-action="gw-copy" ${g.running?'':'disabled'}>复制网关密钥</button><button class="btn small" data-action="gw-reset" ${g.running?'disabled':''}>重置密钥</button></div></section>
       <section class="panel route-panel"><div class="section-title"><div><h2>路由设置</h2><p>当前范围：${esc(routingScope)} · ${routes.length} 个可路由账号 · ${count} 个模型</p></div><span class="badge ${routes.length?'good':'warn'}">${routes.length?'路由就绪':'需要配置上游'}</span></div>
-        <div class="form-grid"><div class="field"><label for="default-site">默认使用供应商（站点）</label><select id="default-site"><option value="">全部启用供应商</option>${defaultSiteOptions}</select><div class="hint">只显示站点名称和可路由账号/模型数量。选择单个站点后，不会切到其他站点。</div></div><div class="field"><label for="strategy">同供应商同名模型的账号分配</label><select id="strategy">${[['order','按账号顺序'],['round','账号轮询'],['latency','延迟最低账号']].map(([v,t])=>`<option value="${v}" ${s.strategy===v?'selected':''}>${t}</option>`).join('')}</select><div class="hint">该策略只在所选供应商内的账号之间生效。</div></div></div>
+        <div class="form-grid"><div class="field"><label for="default-site">默认使用供应商（站点）</label><select id="default-site"><option value="">全部启用供应商</option>${defaultSiteOptions}</select><div class="hint">只显示站点名称和可路由账号/模型数量。选择单个站点后，不会切到其他站点。</div></div><div class="field"><label for="strategy">同供应商同名模型的账号分配</label><select id="strategy">${[['inherit','按站点 / Key 设置'],['order','按账号顺序'],['round','账号轮询'],['priority','优先级'],['weighted','权重'],['latency','延迟最低账号']].map(([v,t])=>`<option value="${v}" ${s.strategy===v?'selected':''}>${t}</option>`).join('')}</select><div class="hint">“按站点 / Key 设置”使用每个站点的 Key 分配策略；其他选项会统一覆盖当前网关范围内的站点策略。</div></div></div>
         ${routingWarning}<div class="hint">网关端口固定为 ${s.port}，与自动注册的 AiCode Provider 地址一致。</div><label class="toggle-row">随 AiCode 启动网关<input id="gateway-auto" type="checkbox" ${s.autoStart?'checked':''}></label><button class="btn primary" data-action="gw-save">保存网关设置</button></section>
       <section class="panel"><div class="section-title"><div><h2>模型 Key 池</h2><p>按供应商聚合可路由 Key，失败只在同一供应商内有限切换。</p></div><span class="badge ${keyPool.active?'good':'warn'}">${keyPool.active} 可用</span></div>${keyPool.bySite.length ? pools.map(({site,keys}) => {
         const keyRows = (site.modelKeys||[]).map(key => `<div class="request-row"><div class="request-detail"><strong>${esc(key.label)}</strong><small>${(key.models||[]).length} 个模型 · ${key.stats?.lastLatencyMs==null?'待使用':'最近 '+key.stats.lastLatencyMs+' ms'}${key.stats?.lastErrorType?' · '+esc(key.stats.lastErrorType):''}</small></div><span class="badge ${key.invalid?'fail':key.cooldownUntil>Date.now()?'warn':'good'}">${key.invalid?'已失效':key.cooldownUntil>Date.now()?'冷却中':'可用'}</span><div class="actions"><button class="btn small" data-action="edit-key" data-site="${esc(site.id)}" data-key="${esc(key.id)}" ${key.legacy?'disabled':''}>编辑</button><button class="btn small danger" data-action="delete-key" data-site="${esc(site.id)}" data-key="${esc(key.id)}" ${key.legacy?'disabled':''}>删除</button></div></div>`).join('');
@@ -248,14 +259,27 @@
   function renderSiteForm(site) {
     const edit = Boolean(site);
     const current = site || { name: '', baseUrl: 'https://', family: 'auto', loginUrl: '', profilePath: '', checkinStatusPath: '', checkinPath: '', checkinMethod: 'POST', modelsBase: '', enabled: true };
-    showDialog(`${edit ? '编辑' : '添加'}站点`, `<form id="site-form"><div class="form-grid">${field('站点显示名称','name',current.name,'text','我的中转站','required')}${field('站点基础地址','baseUrl',current.baseUrl,'url','https://relay.example.com','required')}<div class="field"><label for="field-family">站点类型</label><select id="field-family" name="family"><option value="auto" ${current.family==='auto'?'selected':''}>自动 / New API</option><option value="newapi" ${current.family==='newapi'?'selected':''}>New API / One API</option><option value="veloera" ${current.family==='veloera'?'selected':''}>Veloera</option><option value="one-api" ${current.family==='one-api'?'selected':''}>One API</option><option value="sub2api" ${current.family==='sub2api'?'selected':''}>Sub2API</option><option value="custom" ${current.family==='custom'?'selected':''}>自定义同源接口</option></select></div>${field('外部登录页面（可选）','loginUrl',current.loginUrl,'url','默认打开站点首页')}${field('用户资料 API 路径（可选）','profilePath',current.profilePath,'text','默认 /api/user/self')}${field('签到状态 API 路径（可选，不是页面地址）','checkinStatusPath',current.checkinStatusPath,'text','留空自动检测，例如 /api/v1/user/checkin')}${field('模型接口基址（可选）','modelsBase',current.modelsBase,'url','默认采用站点 /v1')}<div class="field"><label for="field-enabled">站点状态</label><select id="field-enabled" name="enabled"><option value="true" ${current.enabled!==false?'selected':''}>启用</option><option value="false" ${current.enabled===false?'selected':''}>停用</option></select></div>${field('自定义签到 API 路径（可选，不是页面地址）','checkinPath',current.checkinPath,'text','留空自动检测，例如 /api/v1/user/checkin')}${field('自定义签到 HTTP 方法','checkinMethod',current.checkinMethod || 'POST','text','POST')}<div class="field"><label for="field-checkinBody">自定义 JSON 请求体（可选）</label><input id="field-checkinBody" name="checkinBody" type="text" value="${esc(current.checkinBody ? JSON.stringify(current.checkinBody) : '')}" placeholder="例如 {}"></div><div class="form-grid"><div class="field"><label for="field-upstreamProtocol">上游协议</label><select id="field-upstreamProtocol" name="upstreamProtocol"><option value="auto" ${current.upstreamProtocol==='auto'?'selected':''}>自动</option><option value="openai" ${current.upstreamProtocol==='openai'?'selected':''}>OpenAI Chat</option><option value="responses" ${current.upstreamProtocol==='responses'?'selected':''}>Responses</option><option value="anthropic" ${current.upstreamProtocol==='anthropic'?'selected':''}>Anthropic Messages</option></select></div><div class="field"><label for="field-clientProfile">客户端兼容模式</label><select id="field-clientProfile" name="clientProfile"><option value="native" ${current.clientProfile==='native'?'selected':''}>原生</option><option value="codex" ${current.clientProfile==='codex'?'selected':''}>Codex</option><option value="claude" ${current.clientProfile==='claude'?'selected':''}>Claude Code</option></select></div><div class="field"><label for="field-keyStrategy">Key 分配策略</label><select id="field-keyStrategy" name="keyStrategy"><option value="priority" ${(current.keyStrategy||'priority')==='priority'?'selected':''}>优先级</option><option value="round" ${current.keyStrategy==='round'?'selected':''}>轮询</option><option value="weighted" ${current.keyStrategy==='weighted'?'selected':''}>权重</option><option value="order" ${current.keyStrategy==='order'?'selected':''}>顺序</option><option value="latency" ${current.keyStrategy==='latency'?'selected':''}>延迟最低</option></select></div></div><label class="toggle-row">允许跨供应商失败切换<input name="allowCrossProviderFallback" type="checkbox" ${current.allowCrossProviderFallback?'checked':''}></label><label class="toggle-row">5xx 自动切换 Key<input name="retryServerErrors" type="checkbox" ${current.retryServerErrors?'checked':''}></label></div><div class="hint">站点基础地址用于 API 请求；登录页、用户资料和签到状态接口均限制在同一域名。浏览器登录不会自动授权插件。Sub2API 默认按站点选择签到接口，通常不需要手填路径；请勿填写 /dashboard、/redeem、/keys 等网页页面路由。</div><div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button><button class="btn primary" type="submit">保存站点</button></div></form>`);
+    const advancedOpen = edit && [current.loginUrl,current.profilePath,current.checkinStatusPath,current.checkinPath,current.modelsBase,current.upstreamProtocol,current.clientProfile,current.keyStrategy].some(Boolean) ? ' open' : '';
+    showDialog(`${edit ? '编辑' : '添加'}站点`, `<form id="site-form"><div class="form-grid">
+      ${field('站点显示名称','name',current.name,'text','我的中转站','required')}${field('站点基础地址','baseUrl',current.baseUrl,'url','https://relay.example.com','required')}
+      <div class="field"><label for="field-family">站点类型</label><select id="field-family" name="family"><option value="auto" ${current.family==='auto'?'selected':''}>自动 / New API</option><option value="newapi" ${current.family==='newapi'?'selected':''}>New API / One API</option><option value="veloera" ${current.family==='veloera'?'selected':''}>Veloera</option><option value="one-api" ${current.family==='one-api'?'selected':''}>One API</option><option value="sub2api" ${current.family==='sub2api'?'selected':''}>Sub2API</option><option value="custom" ${current.family==='custom'?'selected':''}>自定义同源接口</option></select></div>
+      <div class="field"><label for="field-enabled">站点状态</label><select id="field-enabled" name="enabled"><option value="true" ${current.enabled!==false?'selected':''}>启用</option><option value="false" ${current.enabled===false?'selected':''}>停用</option></select></div>
+      <div class="tip" style="grid-column:1/-1">首次配置建议：先保存站点，再添加账号授权，最后点击「只读检测」确认资料和签到状态。大多数兼容站点不需要修改高级设置。</div>
+      <details class="advanced-site"${advancedOpen}><summary>高级设置（接口路径、协议与路由）</summary><div class="form-grid">
+        ${field('外部登录页面（可选）','loginUrl',current.loginUrl,'url','默认打开站点首页')}${field('用户资料 API 路径（可选）','profilePath',current.profilePath,'text','默认 /api/user/self')}${field('签到状态 API 路径（可选，不是页面地址）','checkinStatusPath',current.checkinStatusPath,'text','留空自动检测，例如 /api/v1/user/checkin')}${field('模型接口基址（可选）','modelsBase',current.modelsBase,'url','默认采用站点 /v1')}
+        ${field('自定义签到 API 路径（可选，不是页面地址）','checkinPath',current.checkinPath,'text','留空自动检测，例如 /api/v1/user/checkin')}${field('自定义签到 HTTP 方法','checkinMethod',current.checkinMethod || 'POST','text','POST')}
+        <div class="field"><label for="field-checkinBody">自定义 JSON 请求体（可选）</label><input id="field-checkinBody" name="checkinBody" type="text" value="${esc(current.checkinBody ? JSON.stringify(current.checkinBody) : '')}" placeholder="例如 {}"></div>
+        <div class="form-grid"><div class="field"><label for="field-upstreamProtocol">上游协议</label><select id="field-upstreamProtocol" name="upstreamProtocol"><option value="auto" ${current.upstreamProtocol==='auto'?'selected':''}>自动</option><option value="openai" ${current.upstreamProtocol==='openai'?'selected':''}>OpenAI Chat</option><option value="responses" ${current.upstreamProtocol==='responses'?'selected':''}>Responses</option><option value="anthropic" ${current.upstreamProtocol==='anthropic'?'selected':''}>Anthropic Messages</option></select></div><div class="field"><label for="field-clientProfile">客户端兼容模式</label><select id="field-clientProfile" name="clientProfile"><option value="native" ${current.clientProfile==='native'?'selected':''}>原生</option><option value="codex" ${current.clientProfile==='codex'?'selected':''}>Codex</option><option value="claude" ${current.clientProfile==='claude'?'selected':''}>Claude Code</option></select></div><div class="field"><label for="field-keyStrategy">Key 分配策略</label><select id="field-keyStrategy" name="keyStrategy"><option value="priority" ${(current.keyStrategy||'priority')==='priority'?'selected':''}>优先级</option><option value="round" ${current.keyStrategy==='round'?'selected':''}>轮询</option><option value="weighted" ${current.keyStrategy==='weighted'?'selected':''}>权重</option><option value="order" ${current.keyStrategy==='order'?'selected':''}>顺序</option><option value="latency" ${current.keyStrategy==='latency'?'selected':''}>延迟最低</option></select></div></div>
+        <label class="toggle-row">允许跨供应商失败切换<input name="allowCrossProviderFallback" type="checkbox" ${current.allowCrossProviderFallback?'checked':''}></label><label class="toggle-row">5xx 自动切换 Key<input name="retryServerErrors" type="checkbox" ${current.retryServerErrors?'checked':''}></label>
+      </div></details>
+    </div><div class="hint">站点基础地址用于 API 请求；所有 API 路径均限制在同一域名。请勿把 /dashboard、/redeem、/keys 等网页页面路由填入 API 字段。遇到兼容问题时，先用「只读检测」定位，不要直接重复签到。</div><div class="form-end"><button type="button" class="btn" data-action="dialog-close">取消</button><button class="btn primary" type="submit">保存站点</button></div></form>`);
     $('#site-form').onsubmit = async event => {
       event.preventDefault(); const form = new FormData(event.currentTarget); const payload = Object.fromEntries(form.entries());
       payload.checkinMethod = payload.checkinMethod.toUpperCase(); payload.enabled = payload.enabled !== 'false';
       payload.allowCrossProviderFallback = form.has('allowCrossProviderFallback'); payload.retryServerErrors = form.has('retryServerErrors');
       if (payload.checkinBody) { try { payload.checkinBody = JSON.parse(payload.checkinBody); } catch { message('自定义请求体不是有效 JSON'); return; } } else payload.checkinBody = null;
       if (edit) payload.id = site.id;
-      try { const result = await call('ui.saveSite',{site:payload}); closeDialog(); await load(); message('站点已保存'); }
+      try { await call('ui.saveSite',{site:payload}); closeDialog(); await load(); message('站点已保存'); }
       catch (error) { message('保存失败：' + error.message); }
     };
   }
@@ -522,7 +546,11 @@
     const operations = { checkin: ['ui.checkin','签到',{skipDone:true,retry:0}], refresh: ['ui.refresh','刷新余额',{}], models: ['ui.models','拉取模型',{}], probe: ['ui.probe','只读检测',{}] };
     const op = operations[action]; if (!op) return;
     const args = {...op[2], ...(siteId ? {siteId}:{}), ...(accountId ? {accountId}:{})};
-    if (action === 'models') { model.modelSite = siteId || model.modelSite; model.modelAccount = accountId ? `${siteId}:${accountId}` : ''; }
+    if (action === 'models') {
+      model.modelSite = siteId || model.modelSite;
+      const source = site?.modelKeys?.find(key => key.legacyAccountId === accountId || key.ownerAccountId === accountId);
+      model.modelAccount = source ? `${siteId}:${source.id}` : '';
+    }
     if (action === 'checkin' && account?.lastError?.includes('未能确认今日签到状态')) {
       if (!confirm('站点没有提供可识别的签到状态，无法确认今天是否已签。继续请求可能重复领取，确认继续吗？')) return;
       args.skipDone = false;
@@ -772,13 +800,16 @@
     if (action === 'models-site') return manage('models',site,null);
     if (action === 'models-account') return manage('models',site,account);
     if (action === 'probe-site') return manage('probe',site,null);
-    if (action === 'test-model') {
+    if (action === 'test-model' || action === 'test-key-model') {
       const name = button.dataset.model;
-      const target = `${site.name} / ${account.name} / ${name}`;
+      const key = action === 'test-key-model' ? site?.modelKeys?.find(item => item.id === button.dataset.key) : null;
+      const target = `${site.name} / ${key ? `模型 Key · ${key.label}` : account.name} / ${name}`;
       if (!confirm(`将向以下上游发送 1 次模型生成请求，可能消耗额度：\n${target}\n\n继续测试？`)) return;
       button.disabled = true;
       try {
-        const result = await call('ui.testModel',{siteId:site.id,accountId:account.id,model:name});
+        const args = {siteId:site.id,model:name};
+        if (key) args.keyId = key.id; else args.accountId = account.id;
+        const result = await call('ui.testModel',args);
         model.resultsHtml = resultMarkup({status:'ok',site:result.site,account:result.account,message:`${result.model} 测试成功 · ${result.requests} 次请求 · ${result.elapsedMs} ms`});
         await load();
         model.tab='models'; render(); message('模型测试完成');
@@ -786,6 +817,7 @@
       finally { button.disabled=false; }
       return;
     }
+    if (action === 'models-key') return perform('ui.models',{siteId:site.id,keyId:button.dataset.key},'拉取模型');
     if (action === 'models-all') return perform('ui.models',{},'拉取模型');
     if (action === 'run-now') { if (model.busy.has('ui.checkin:all:')) return message('已有批量签到正在进行'); if (confirm('将对所有启用站点及账号执行真实签到请求，继续？')) await perform('ui.checkin',{skipDone:true,retry:1,notify:true},'批量签到'); return; }
     if (action === 'save-settings') { try { model.state = await call('ui.setSettings',{settings:{autoCheckin:$('#auto-checkin').checked,dailyTime:$('#daily-time').value,notification:$('#notifications').checked}}); render(); message('定时设置已保存'); } catch (error) { message(error.message); } return; }

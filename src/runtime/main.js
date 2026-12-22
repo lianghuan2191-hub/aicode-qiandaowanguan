@@ -292,7 +292,7 @@ function emptyState() {
     version: 1,
     sites: [],
     ledger: [],
-    settings: { port: GATEWAY_PORT, strategy: 'order', defaultSiteId: '', autoStart: false, autoCheckin: false, dailyTime: '08:00', notification: false, lastRunDate: '', lastRunAt: 0, lastRunStatus: 'never', allowCrossProviderFallback: false, retryServerErrors: false },
+    settings: { port: GATEWAY_PORT, strategy: 'inherit', defaultSiteId: '', autoStart: false, autoCheckin: false, dailyTime: '08:00', notification: false, lastRunDate: '', lastRunAt: 0, lastRunStatus: 'never', allowCrossProviderFallback: false, retryServerErrors: false },
     updatedAt: Date.now()
   };
 }
@@ -318,7 +318,7 @@ function validateState(input) {
     reward:finite(item.reward), currency:'USD', source:typeof item.source === 'string' ? item.source.slice(0,24) : 'checkin'
   }));
   if (isRecord(input.settings)) {
-    if (['order', 'round', 'latency'].includes(input.settings.strategy)) state.settings.strategy = input.settings.strategy;
+    if (['inherit', 'order', 'round', 'priority', 'weighted', 'latency'].includes(input.settings.strategy)) state.settings.strategy = input.settings.strategy;
     state.settings.defaultSiteId = typeof input.settings.defaultSiteId === 'string' && state.sites.some(site => site.id === input.settings.defaultSiteId) ? input.settings.defaultSiteId : '';
     state.settings.autoStart = input.settings.autoStart === true;
     state.settings.allowCrossProviderFallback = input.settings.allowCrossProviderFallback === true;
@@ -910,11 +910,11 @@ function keyPoolSummary(state) {
   const day = today();
   const sites = state.settings.defaultSiteId ? state.sites.filter(site => site.id === state.settings.defaultSiteId) : state.sites;
   const keys = sites.flatMap(site => (site.modelKeys || []).map(key => ({ ...key, siteId: site.id, siteName: site.name })));
-  const active = keys.filter(key => key.enabled && key.routed && !key.invalid && key.cooldownUntil <= now);
-  const cooling = keys.filter(key => key.enabled && key.routed && !key.invalid && key.cooldownUntil > now);
+  const active = keys.filter(key => key.enabled && key.routed && !key.invalid && !key.missingSecret && key.cooldownUntil <= now);
+  const cooling = keys.filter(key => key.enabled && key.routed && !key.invalid && !key.missingSecret && key.cooldownUntil > now);
   const invalid = keys.filter(key => key.invalid);
   const bySite = keys.map(key => ({ siteId: key.siteId, siteName: key.siteName, label: key.label, keyId: key.id,
-    status: key.invalid ? 'invalid' : key.cooldownUntil > now ? 'cooling' : key.enabled && key.routed ? 'active' : 'disabled',
+    status: key.missingSecret ? 'missing-secret' : key.invalid ? 'invalid' : key.cooldownUntil > now ? 'cooling' : key.enabled && key.routed ? 'active' : 'disabled',
     models: key.models?.length || 0, lastLatencyMs: key.stats?.lastLatencyMs, lastErrorType: key.stats?.lastErrorType || '' }));
   const todayStats = keys.reduce((sum, key) => {
     const bucket = key.modelKeyHealth?.daily?.[day] || { success: 0, failed: 0, requests: 0, totalTokens: 0 };
@@ -1034,11 +1034,13 @@ async function refreshAccounts(options = {}) {
 
 async function fetchModels(options = {}) {
   const state = await readState();
-  if (options.accountId && !options.siteId) throw new Error('指定账号时必须同时指定 siteId，避免跨站误操作');
+  if ((options.accountId || options.keyId) && !options.siteId) throw new Error('指定账号或模型 Key 时必须同时指定 siteId，避免跨站误操作');
   if (options.siteId && !state.sites.some(site => site.id === options.siteId)) throw new Error('找不到指定站点');
   const output = [];
   for (const site of state.sites.filter(site => site.enabled && (!options.siteId || site.id === options.siteId))) {
-    const selectedKeys = site.modelKeys.filter(key=>key.enabled&&!key.invalid&&(!options.accountId||key.ownerAccountId===options.accountId||key.legacyAccountId===options.accountId));
+    const selectedKeys = site.modelKeys.filter(key => key.enabled && !key.invalid && !key.missingSecret &&
+      (!options.accountId || key.ownerAccountId === options.accountId || key.legacyAccountId === options.accountId) &&
+      (!options.keyId || key.id === options.keyId));
     for (const keyInfo of selectedKeys) {
       try {
         const account = {_credential:await loadKeyCredential(site,keyInfo),authType:'bearer',_forceBearer:keyInfo.credentialType==='login-token',_protocol:keyInfo.protocol,_clientProfile:keyInfo.clientProfile};
@@ -1053,10 +1055,10 @@ async function fetchModels(options = {}) {
         await withState(next => {
           const target = next.sites.find(item=>item.id===site.id)?.modelKeys.find(item=>item.id===keyInfo.id);
           if (!target) throw new Error('模型 Key 已更改，请重新拉取');
-          Object.assign(target, {models:names, stats:{...target.stats,lastLatencyMs:latencyMs}, cooldownUntil:0, invalid:false});
+          Object.assign(target, {models:names, stats:{...target.stats,lastLatencyMs:latencyMs}, cooldownUntil:0, invalid:false, missingSecret:false, disabledReason:''});
         });
-        output.push({ site: site.name, account: keyInfo.label, status: 'ok', models: names });
-      } catch (error) { output.push({ site: site.name, account: keyInfo.label, status: 'error', message: safeError(error) }); }
+        output.push({ site: site.name, account: keyInfo.label, keyId:keyInfo.id, status: 'ok', models: names });
+      } catch (error) { output.push({ site: site.name, account: keyInfo.label, keyId:keyInfo.id, status: 'error', message: safeError(error) }); }
     }
   }
   await syncProviderOrLog();
@@ -1091,29 +1093,58 @@ async function probeSite(options) {
 
 async function testModel(options = {}) {
   const state = await readState();
-  if (!options.siteId || !options.accountId) throw new Error('模型测试必须指定站点和账号');
+  if (!options.siteId || (!options.accountId && !options.keyId)) throw new Error('模型测试必须指定站点以及账号或模型 Key');
   const site = findSite(state, options.siteId);
-  const source = site.accounts.find(account => account.id === String(options.accountId));
-  if (!source) throw new Error('找不到指定账号');
+  const keyInfo = options.keyId ? site.modelKeys.find(key => key.id === String(options.keyId)) : null;
+  const source = options.keyId ? null : site.accounts.find(account => account.id === String(options.accountId));
+  if (options.keyId && (!keyInfo || keyInfo.missingSecret || !keyInfo.enabled)) throw new Error('找不到可用的模型 Key');
+  if (!options.keyId && !source) throw new Error('找不到指定账号');
+  const models = keyInfo?.models || source?.models || [];
   const model = typeof options.model === 'string' ? options.model.trim() : '';
-  if (!model || model.length > 200 || !source.models.includes(model)) throw new Error('请选择该账号缓存目录中的模型');
-  const account = await modelAccount(site, source);
+  if (!model || model.length > 200 || !models.includes(model)) throw new Error('请选择该来源缓存目录中的模型');
   const base = site.modelsBase.replace(/\/models$/, '');
   const started = Date.now();
-  const response = await requestJson(site, account, `${base}/chat/completions`, {
-    method: 'POST', timeout: 60,
-    body: { model, messages: [{ role: 'user', content: 'Reply with OK.' }], max_tokens: 1 }
-  });
-  if (!response.ok || !isRecord(response.json) || response.json.error || !Array.isArray(response.json.choices)) {
-    throw new Error(response.status ? `模型测试失败（HTTP ${response.status}）` : '模型测试请求失败，请检查站点连接');
+  let account, endpoint, body;
+  if (keyInfo) {
+    account = {_credential:await loadKeyCredential(site,keyInfo),authType:'bearer',_forceBearer:keyInfo.credentialType==='login-token',_protocol:keyInfo.protocol,_clientProfile:keyInfo.clientProfile};
+    if (keyInfo.protocol === 'anthropic') {
+      endpoint = `${base}/messages`;
+      body = chatToAnthropic({model,messages:[{role:'user',content:'Reply with OK.'}],max_tokens:1});
+    } else if (keyInfo.protocol === 'responses') {
+      endpoint = `${base}/responses`;
+      body = {model,input:'Reply with OK.',max_output_tokens:1,stream:false,store:false};
+    } else {
+      endpoint = `${base}/chat/completions`;
+      body = {model,messages:[{role:'user',content:'Reply with OK.'}],max_tokens:1};
+    }
+  } else {
+    account = await modelAccount(site, source);
+    endpoint = `${base}/chat/completions`;
+    body = {model,messages:[{role:'user',content:'Reply with OK.'}],max_tokens:1};
   }
+  const response = await requestJson(site, account, endpoint, {method:'POST',timeout:60,body});
+  const valid = response.ok && isRecord(response.json) && !response.json.error &&
+    (keyInfo?.protocol === 'anthropic' ? response.json.type === 'message' :
+      keyInfo?.protocol === 'responses' ? response.json.object === 'response' || Array.isArray(response.json.output) :
+      Array.isArray(response.json.choices));
+  if (!valid) throw new Error(response.status ? `模型测试失败（HTTP ${response.status}）` : '模型测试请求失败，请检查站点连接');
   const elapsedMs = Date.now() - started;
   await withState(next => {
-    const target = findAccount(next, site.id, source.id);
-    target.generationLatencyMs = elapsedMs;
-    target.latencyMs = elapsedMs;
+    if (keyInfo) {
+      const target = findSite(next,site.id).modelKeys.find(key => key.id === keyInfo.id);
+      if (!target) throw new Error('模型 Key 已更改，请重新测试');
+      target.stats = {...target.stats,lastLatencyMs:elapsedMs,lastErrorType:''};
+      target.invalid = false;
+      target.cooldownUntil = 0;
+      target.missingSecret = false;
+      target.disabledReason = '';
+    } else {
+      const target = findAccount(next, site.id, source.id);
+      target.generationLatencyMs = elapsedMs;
+      target.latencyMs = elapsedMs;
+    }
   });
-  return { site: site.name, account: source.name, model, status: 'ok', elapsedMs, requests: 1 };
+  return {site:site.name,account:keyInfo ? `Key · ${keyInfo.label}` : source.name,keyId:keyInfo?.id || '',model,status:'ok',elapsedMs,requests:1};
 }
 
 async function locked(key, operation) {
@@ -1192,7 +1223,7 @@ async function saveModelKey(params) {
     const result=await withState(state=>{
       const site=findSite(state,siteId);
       if(site.modelKeys.some(item=>item.id!==id&&item.label===input.label&&input.label))throw new Error('该站点已存在同名模型 Key');
-      const key=keyPool.normalizeSiteKeys({...site,modelKeys:site.modelKeys.filter(item=>item.id!==id).concat([{...existing,...input,id,secretRef,legacy:false,routed:true,enabled:input.enabled!==false,models:Array.isArray(input.models)?input.models:existing?.models||[]}])},site.accounts).find(item=>item.id===id);
+      const key=keyPool.normalizeSiteKeys({...site,modelKeys:site.modelKeys.filter(item=>item.id!==id).concat([{...existing,...input,id,secretRef,legacy:false,routed:true,enabled:input.enabled!==false,models:Array.isArray(input.models)?input.models:existing?.models||[],...(raw?{invalid:false,missingSecret:false,disabledReason:'',cooldownUntil:0,failureCount:0,lastFailureAt:0,lastFailureStatus:0,stats:{...(existing?.stats||{}),lastErrorType:''}}:{})}])},site.accounts).find(item=>item.id===id);
       if(!key)throw new Error('模型 Key 无法保存');
       site.modelKeys=site.modelKeys.filter(item=>item.id!==id).concat([key]);
       return uiPublicState(state);
@@ -1588,20 +1619,64 @@ async function exportRequests(params) {
   return {name,count:logs.length,path:`data://exports/${name}`};
 }
 
+function backupState(state) {
+  const copy = JSON.parse(JSON.stringify(state));
+  for (const site of copy.sites) {
+    for (const account of site.accounts) delete account.vaultRef;
+    for (const key of site.modelKeys || []) {
+      delete key.secretRef;
+      if (!key.legacy) key.missingSecret = true;
+    }
+  }
+  return copy;
+}
+
+function modelKeyBackupId(siteId, keyId) {
+  return `${siteId}:${keyId}`;
+}
+
+function validBackupSecretMap(value) {
+  return isRecord(value) && Object.values(value).every(secret =>
+    typeof secret === 'string' && secret.trim() && !/[\r\n]/.test(secret) && secret.length <= 32_000 && Buffer.byteLength(secret) <= 65_536
+  );
+}
+
+function splitBackupSecrets(value) {
+  if (!isRecord(value)) return { credentials: {}, modelKeyCredentials: {} };
+  if (Object.hasOwn(value, 'accounts') || Object.hasOwn(value, 'modelKeys')) {
+    return {
+      credentials: value.accounts || {},
+      modelKeyCredentials: value.modelKeys || {}
+    };
+  }
+  return { credentials: value, modelKeyCredentials: {} };
+}
+
 async function exportBackup(params) {
   const state = await readState();
-  const backup = { format: 'checkin-gateway-backup', version: 1, exportedAt: new Date().toISOString(), state };
+  const backup = { format: 'checkin-gateway-backup', version: 1, exportedAt: new Date().toISOString(), state: backupState(state) };
   if (params.includeCredentials === true) {
     const passphrase = typeof params.passphrase === 'string' ? params.passphrase : '';
     if (passphrase.length < 8) throw new Error('导出包含凭据时必须设置至少 8 个字符的加密口令');
     const credentials = {};
-    for (const site of state.sites) for (const account of site.accounts) {
-      const id = `${site.id}.${account.id}`;
-      if (account.credentialSaved) credentials[id] = await loadCredential(vaultId(site, account));
-      if (account.modelKeySaved) credentials[id + '.models'] = await loadCredential(vaultId(site, account) + '.models');
+    const modelKeyCredentials = {};
+    for (const site of state.sites) {
+      for (const account of site.accounts) {
+        const id = `${site.id}.${account.id}`;
+        if (account.credentialSaved) credentials[id] = await loadCredential(vaultId(site, account));
+        if (account.modelKeySaved) credentials[id + '.models'] = await loadCredential(vaultId(site, account) + '.models');
+      }
+      for (const key of site.modelKeys || []) {
+        if (key.legacy) continue;
+        try {
+          modelKeyCredentials[modelKeyBackupId(site.id, key.id)] = await loadCredential(key.secretRef);
+        } catch {
+          throw new Error(`模型 Key「${key.label}」的密钥不可读取，无法生成完整凭据备份`);
+        }
+      }
     }
     return JSON.stringify({ format:'checkin-gateway-encrypted', version:1,
-      payload:encryptBackup(JSON.stringify({ ...backup, secrets:credentials }), passphrase) });
+      payload:encryptBackup(JSON.stringify({ ...backup, secrets:{accounts:credentials,modelKeys:modelKeyCredentials} }), passphrase) });
   }
   return JSON.stringify(backup, null, 2);
 }
@@ -1611,24 +1686,25 @@ function parseBackup(params) {
   try { incoming = JSON.parse(text(params.text, '备份内容', 4_194_304)); }
   catch { throw new Error('备份 JSON 无效或过大'); }
   let credentials = {};
+  let modelKeyCredentials = {};
   if (incoming?.format === 'checkin-gateway-encrypted' && incoming.version === 1) {
     try { incoming = JSON.parse(decryptBackup(incoming.payload, params.passphrase)); }
     catch { throw new Error('口令错误或备份损坏'); }
-    credentials = incoming.secrets || {};
+    ({credentials, modelKeyCredentials} = splitBackupSecrets(incoming.secrets));
   }
   if (!isRecord(incoming) || incoming.format !== 'checkin-gateway-backup' || incoming.version !== 1) throw new Error('不支持此备份格式');
   const next = validateState(incoming.state);
   next.settings.autoStart = next.settings.autoCheckin = false;
   if (incoming.credentials) {
     const clear = decryptBackup(incoming.credentials, params.passphrase || '');
-    credentials = JSON.parse(clear);
+    ({credentials, modelKeyCredentials} = splitBackupSecrets(JSON.parse(clear)));
   }
-  if (!isRecord(credentials) || Object.values(credentials).some(value => typeof value !== 'string' || !value.trim() || /[\r\n]/.test(value) || value.length > 32_000 || Buffer.byteLength(value) > 65536)) throw new Error('备份中的凭据格式无效');
-  return {next, credentials};
+  if (!validBackupSecretMap(credentials) || !validBackupSecretMap(modelKeyCredentials)) throw new Error('备份中的凭据格式无效');
+  return {next, credentials, modelKeyCredentials};
 }
 
 async function importBackup(params) {
-  const {next, credentials} = parseBackup(params);
+  const {next, credentials, modelKeyCredentials} = parseBackup(params);
   return locked('__gateway__', () => locked('__state__', async () => {
     if (startedCheckins.size || relay?.status().running) throw new Error('请先停止网关并等待签到完成');
     let previous = null;
@@ -1636,15 +1712,44 @@ async function importBackup(params) {
     catch (error) { if (params.recovery !== true) throw error; }
     const staged = [];
     try {
-      for (const site of next.sites) for (const account of site.accounts) {
-        const id = `${site.id}.${account.id}`;
-        account.vaultRef = randomId();
-        account.credentialSaved = !!credentials[id];
-        account.modelKeySaved = !!credentials[id + '.models'];
-        account.routed = false;
-        for (const suffix of ['', '.models']) if (credentials[id + suffix]) {
-          await saveCredential(account.vaultRef + suffix, credentials[id + suffix]);
-          staged.push(account.vaultRef + suffix);
+      for (const site of next.sites) {
+        for (const account of site.accounts) {
+          const id = `${site.id}.${account.id}`;
+          account.vaultRef = randomId();
+          account.credentialSaved = !!credentials[id];
+          account.modelKeySaved = !!credentials[id + '.models'];
+          account.routed = false;
+          for (const suffix of ['', '.models']) if (credentials[id + suffix]) {
+            await saveCredential(account.vaultRef + suffix, credentials[id + suffix]);
+            staged.push(account.vaultRef + suffix);
+          }
+        }
+        for (const key of site.modelKeys || []) {
+          if (key.legacy) {
+            const account = site.accounts.find(item => item.id === key.legacyAccountId);
+            if (!account) {
+              key.routed = false;
+              key.missingSecret = true;
+              key.disabledReason = '关联账号不存在';
+              continue;
+            }
+            key.secretRef = accountSecretRef(site, account);
+            key.missingSecret = account.credentialSaved !== true && account.modelKeySaved !== true;
+            continue;
+          }
+          const routed = key.routed === true;
+          const secret = modelKeyCredentials[modelKeyBackupId(site.id, key.id)];
+          key.secretRef = `m${randomId()}`;
+          key.missingSecret = !secret;
+          if (secret) {
+            await saveCredential(key.secretRef, secret);
+            staged.push(key.secretRef);
+            key.routed = routed;
+            if (key.disabledReason === '备份未包含模型密钥') key.disabledReason = '';
+          } else {
+            key.routed = false;
+            key.disabledReason = '备份未包含模型密钥';
+          }
         }
       }
       await writeState(next);
@@ -1652,7 +1757,12 @@ async function importBackup(params) {
       for (const key of staged) await deleteCredential(key).catch(() => {});
       throw error;
     }
-    if (previous) for (const site of previous.sites) for (const account of site.accounts) await forgetAccount(site, account).catch(() => {});
+    if (previous) {
+      for (const site of previous.sites) {
+        for (const account of site.accounts) await forgetAccount(site, account).catch(() => {});
+        for (const key of site.modelKeys || []) if (!key.legacy && key.secretRef) await deleteCredential(key.secretRef).catch(() => {});
+      }
+    }
     return uiPublicState(next);
   }));
 }
@@ -1681,7 +1791,7 @@ const toolHandlers = {
     if (!['status','start','stop'].includes(params.action)) throw new Error('AI 工具仅支持 status、start、stop；密钥复制、重置和网关设置只能在管理页面执行');
     const state = await gateway(params);
     const sites = state.settings.defaultSiteId ? state.sites.filter(site => site.id === state.settings.defaultSiteId) : state.sites;
-    const eligible = sites.flatMap(site => site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid).map(key=>({siteId:site.id,siteName:site.name,models:key.models})));
+    const eligible = sites.flatMap(site => site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&!key.missingSecret).map(key=>({siteId:site.id,siteName:site.name,models:key.models})));
     return {gateway:state.gateway, routes:eligible.length,
       models:new Set(namespaceModelRoutes(eligible).flatMap(route=>route.models)).size};
   }
@@ -1726,14 +1836,16 @@ async function routes() {
     if (!site.enabled) continue;
     const base = site.modelsBase.endsWith('/models') ? site.modelsBase.slice(0, -7) : site.modelsBase;
     if (!base.startsWith('https://') || !base.endsWith('/v1')) continue;
-    for (const keyInfo of site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&key.cooldownUntil<=Date.now()&&(!key.ownerAccountId||site.accounts.some(account=>account.id===key.ownerAccountId&&account.enabled)))) {
+    for (const keyInfo of site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&!key.missingSecret&&key.cooldownUntil<=Date.now()&&(!key.ownerAccountId||site.accounts.some(account=>account.id===key.ownerAccountId&&account.enabled)))) {
       try {
         const key = await loadKeyCredential(site,keyInfo);
         const targetAccount=site.accounts.find(account=>account.id===keyInfo.ownerAccountId||account.id===keyInfo.legacyAccountId);
         list.push({siteId:site.id,providerId:site.id,accountId:keyInfo.ownerAccountId||keyInfo.legacyAccountId||keyInfo.id,siteName:site.name,accountName:keyInfo.label||site.name,
           keyId:keyInfo.id,keyLabel:keyInfo.label,base,key,models:keyInfo.models.length?keyInfo.models:targetAccount?.models||[],
           generationLatencyMs:keyInfo.stats.lastLatencyMs,latencyMs:keyInfo.stats.lastLatencyMs??Infinity,protocol:keyInfo.protocol||site.upstreamProtocol,
-          clientProfile:keyInfo.clientProfile||site.clientProfile,strategy:keyInfo.strategy||site.keyStrategy,weight:keyInfo.weight,priority:keyInfo.priority,
+          clientProfile:keyInfo.clientProfile||site.clientProfile,
+          strategy:state.settings.strategy !== 'inherit' ? state.settings.strategy : (keyInfo.strategy || site.keyStrategy || 'order'),
+          weight:keyInfo.weight,priority:keyInfo.priority,
           cooldownUntil:keyInfo.cooldownUntil,forceBearer:keyInfo.credentialType==='login-token',contextPolicy:site.contextPolicy,retryServerErrors:site.retryServerErrors,allowCrossProviderFallback:site.allowCrossProviderFallback});
       } catch { /* Skip missing secrets. */ }
     }
@@ -1758,7 +1870,7 @@ async function gateway(params) {
     else if (params.action === 'save') {
       const {strategy: mode, autoStart, defaultSiteId = settings.defaultSiteId || ''} = params;
       if (params.port !== undefined && Number(params.port) !== GATEWAY_PORT) throw new Error('网关端口固定为 18947，以保持 Provider 地址一致');
-      if (!['order','round','latency'].includes(mode)) throw new Error('未知路由策略');
+      if (!['inherit','order','round','priority','weighted','latency'].includes(mode)) throw new Error('未知路由策略');
       if (defaultSiteId && !saved.sites.some(site => site.id === defaultSiteId)) throw new Error('找不到默认上游站点');
       await withState(state => Object.assign(state.settings, {port:GATEWAY_PORT, strategy:mode, defaultSiteId, autoStart:autoStart === true}));
       strategy = mode;
@@ -1775,7 +1887,7 @@ async function gateway(params) {
       const defaultSiteId = params.defaultSiteId === undefined ? settings.defaultSiteId || '' : params.defaultSiteId;
       const mode = params.strategy === undefined ? settings.strategy : params.strategy;
       const autoStart = params.autoStart === undefined ? settings.autoStart : params.autoStart === true;
-      if (!['order','round','latency'].includes(mode)) throw new Error('未知路由策略');
+      if (!['inherit','order','round','priority','weighted','latency'].includes(mode)) throw new Error('未知路由策略');
       if (defaultSiteId && !saved.sites.some(site => site.id === defaultSiteId)) throw new Error('找不到默认上游站点');
       if (params.defaultSiteId !== undefined || params.strategy !== undefined || params.autoStart !== undefined) {
         await withState(state => Object.assign(state.settings, {port:GATEWAY_PORT, strategy:mode, defaultSiteId, autoStart}));
@@ -2036,6 +2148,7 @@ module.exports = {
   PLUGIN_VERSION,
   BUILD_TIME,
   SOURCE_HASH,
+  today,
   authHeaders,
   configuredQuota,
   decryptBackup,

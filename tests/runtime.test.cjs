@@ -81,6 +81,87 @@ test('model Key save uses a compact encrypted-secret key for long site and key I
   }finally{uninstall();}
 });
 
+test('encrypted backups include standalone model keys and restore them with fresh secret refs',async()=>{
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({...siteBase,modelKeys:[{id:'standalone',label:'Standalone',secretRef:'old-model-ref',models:['model-a'],routed:true,enabled:true}]})];
+  const wrapped=fixtureHost({state,secrets:{'checkin-gateway.account.old-model-ref':'standalone-secret'}});
+  install(wrapped);
+  try{
+    const backup=await api.uiHandlers['ui.export']({includeCredentials:true,passphrase:'backup-pass'});
+    assert.equal(backup.includes('standalone-secret'),false);
+    assert.equal(backup.includes('old-model-ref'),false);
+    const restored=await api.uiHandlers['ui.import']({text:backup,passphrase:'backup-pass'});
+    const key=wrapped.state.sites[0].modelKeys[0];
+    assert.equal(key.missingSecret,false);
+    assert.equal(key.routed,true);
+    assert.match(key.secretRef,/^m[0-9a-f]{32}$/);
+    assert.equal(wrapped.vault.get('checkin-gateway.account.'+key.secretRef),'standalone-secret');
+    assert.equal(wrapped.vault.has('checkin-gateway.account.old-model-ref'),false);
+    assert.equal(restored.sites[0].modelKeys[0].secretRef,undefined);
+  }finally{uninstall();}
+});
+
+test('unencrypted backup restores standalone model metadata as disabled when its secret is absent',async()=>{
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({...siteBase,modelKeys:[{id:'standalone',label:'Standalone',secretRef:'old-model-ref',models:['model-a'],routed:true,enabled:true}]})];
+  const wrapped=fixtureHost({state,secrets:{'checkin-gateway.account.old-model-ref':'standalone-secret'}});
+  install(wrapped);
+  try{
+    const backup=await api.uiHandlers['ui.export']({includeCredentials:false});
+    const restored=await api.uiHandlers['ui.import']({text:backup,passphrase:''});
+    const key=wrapped.state.sites[0].modelKeys[0];
+    assert.equal(key.missingSecret,true);
+    assert.equal(key.routed,false);
+    assert.equal(key.disabledReason,'备份未包含模型密钥');
+    assert.equal(restored.keyPool.active,0);
+  }finally{uninstall();}
+});
+
+test('replacing an invalid standalone model key clears failure state and restores routing',async()=>{
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({...siteBase,modelKeys:[{id:'standalone',label:'Standalone',secretRef:'old-model-ref',models:['model-a'],routed:true,enabled:true,invalid:true,missingSecret:true,disabledReason:'upstream 401',cooldownUntil:Date.now()+60_000,failureCount:4,lastFailureAt:Date.now(),lastFailureStatus:401,stats:{failed:4,lastErrorType:'invalid'}}]})];
+  const wrapped=fixtureHost({state,secrets:{'checkin-gateway.account.old-model-ref':'old-secret'}});
+  install(wrapped);
+  try{
+    const result=await api.uiHandlers['ui.saveModelKey']({siteId:'demo',apiKey:'new-secret',modelKey:{id:'standalone',label:'Standalone',models:['model-a'],enabled:true,routed:true}});
+    const key=wrapped.state.sites[0].modelKeys[0];
+    assert.equal(key.invalid,false);
+    assert.equal(key.missingSecret,false);
+    assert.equal(key.disabledReason,'');
+    assert.equal(key.cooldownUntil,0);
+    assert.equal(key.failureCount,0);
+    assert.equal(key.lastFailureAt,0);
+    assert.equal(key.lastFailureStatus,0);
+    assert.equal(key.routed,true);
+    assert.equal(wrapped.vault.get('checkin-gateway.account.old-model-ref'),'new-secret');
+    assert.equal(result.keyPool.active,1);
+  }finally{uninstall();}
+});
+
+test('model lab can refresh and test a standalone model key by keyId',async()=>{
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({...siteBase,modelKeys:[{id:'standalone',label:'Standalone',secretRef:'model-ref',protocol:'openai',models:['model-a'],routed:true,enabled:true}]})];
+  const calls=[];
+  const wrapped=fixtureHost({state,secrets:{'checkin-gateway.account.model-ref':'model-secret'},http:async params=>{
+    calls.push(params);
+    const path=new URL(params.url).pathname;
+    if(path==='/v1/models')return response({status:200,body:{data:[{id:'model-a'},{id:'model-b'}]}});
+    if(path==='/v1/chat/completions')return response({status:200,body:{id:'cmpl-test',choices:[{message:{role:'assistant',content:'OK'},finish_reason:'stop'}]}});
+    throw new Error('unexpected '+params.url);
+  }});
+  install(wrapped);
+  try{
+    const refreshed=await api.uiHandlers['ui.models']({siteId:'demo',keyId:'standalone'});
+    assert.equal(refreshed.results[0].status,'ok');
+    assert.deepEqual(refreshed.results[0].models,['model-a','model-b']);
+    const tested=await api.uiHandlers['ui.testModel']({siteId:'demo',keyId:'standalone',model:'model-b'});
+    assert.equal(tested.status,'ok');
+    assert.equal(tested.keyId,'standalone');
+    assert.equal(calls.at(-1).headers.Authorization,'Bearer model-secret');
+    assert.equal(wrapped.state.sites[0].modelKeys[0].models.includes('model-b'),true);
+  }finally{uninstall();}
+});
+
 test('provider model routes use supplier/model names and disambiguate duplicate supplier names',()=>{
   const routes=api.namespaceModelRoutes([
     {siteId:'one',siteName:'供应商 A',models:['gpt-shared','claude-x','gpt-shared']},
@@ -195,7 +276,7 @@ test('Xingchi Sub2API check-in status is parsed from claimed_today or last_check
 });
 
 test('Xingchi claims today when last_checkin_date equals current date',async()=>{
-  const today=new Date().toISOString().slice(0,10);
+  const today=api.today();
   const s=api.emptyState();s.sites=[api.normalizeSite({...siteBase,baseUrl:'https://xingchiapi.com',family:'sub2api',accounts:[{...account,userId:'59767'}]})];
   const wrapped=fixtureHost({state:s,secrets:{['checkin-gateway.account.'+account.vaultRef]:'xingchi-token'},http:async params=>{
     const p=new URL(params.url).pathname;

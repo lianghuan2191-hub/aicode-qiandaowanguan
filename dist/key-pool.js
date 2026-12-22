@@ -109,6 +109,7 @@ function normalizeKey(raw, defaults = {}) {
     priority: numberInRange(raw.priority, 'priority', 0, 10000, 0),
     models: normalizeModels(raw.models ?? raw.modelNames ?? raw.modelList ?? defaults.models),
     invalid: optionalBoolean(raw.invalid, 'invalid', false) || optionalBoolean(health.invalid, 'invalid', false),
+    missingSecret: optionalBoolean(raw.missingSecret, 'missingSecret', false),
     disabledReason: optionalText(raw.disabledReason, 'disabledReason', 200),
     cooldownUntil,
     failureCount,
@@ -241,7 +242,7 @@ function eligibleKeys(site, keys, model, options = {}) {
   const siteEnabled = site?.enabled !== false;
   if (!siteEnabled || typeof model !== 'string' || !model) return [];
   return keys.map(key => publicKey(key, site)).filter(key =>
-    key.enabled && key.routed && !key.invalid && key.cooldownUntil <= now && (!key.models.length || key.models.includes(model))
+    key.enabled && key.routed && !key.invalid && !key.missingSecret && key.cooldownUntil <= now && (!key.models.length || key.models.includes(model))
   );
 }
 

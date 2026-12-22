@@ -6,7 +6,7 @@
     "default": "Check-in Gateway",
     "zh-CN": "签到网关"
   },
-  "version": "1.4.4",
+  "version": "1.4.5",
   "publisher": "lianghuan2191-hub",
   "repository": "https://github.com/lianghuan2191-hub/aicode-qiandaowanguan",
   "description": {
