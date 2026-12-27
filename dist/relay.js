@@ -8,6 +8,7 @@ const { isIPv4 } = require('node:net');
 const { anthropicHeaders, anthropicToChat, anthropicToChatRequest, chatToAnthropic, chatToAnthropicResponse, chatToResponsesResponse, chatSseToAnthropicEvents, anthropicSseToChatEvents, responsesToChatRequest } = require('./protocols');
 const { trimChatInput, trimResponsesInput } = require('./context');
 const { pickKey, classifyFailure } = require('./key-pool');
+const { applyTurnGuard } = require('./turn-guard');
 
 dns.setDefaultResultOrder('ipv4first');
 
@@ -20,7 +21,7 @@ const POST_PATHS = new Map([
   ['/v1/responses', '/responses'],
   ['/v1/messages', '/messages']
 ]);
-const FORWARD_HEADER = /^(?:user-agent|originator|openai-beta|x-app|x-stainless-[a-z0-9-]+|x-codex-[a-z0-9-]+|anthropic-version|anthropic-beta)$/;
+const FORWARD_HEADER = /^(?:user-agent|originator|openai-beta|x-app|x-stainless-[a-z0-9-]+|x-codex-[a-z0-9-]+|anthropic-version|anthropic-beta|session-id|thread-id|x-client-request-id)$/;
 
 function validToken(value) {
   return typeof value === 'string' && /^[\x21-\x7e]+$/.test(value);
@@ -62,7 +63,7 @@ function modelIndex(routes, token) {
       models: Array.isArray(item.models) ? item.models.slice(0, 300) : [],
       modelMap: item.modelMap && typeof item.modelMap === 'object' && !Array.isArray(item.modelMap) ? item.modelMap : {},
       cooldownUntil: Number.isSafeInteger(item.cooldownUntil) && item.cooldownUntil > 0 ? item.cooldownUntil : 0,
-      contextPolicy: item.contextPolicy || null, retryServerErrors: item.retryServerErrors !== false,
+      contextPolicy: item.contextPolicy || null, turnGuard:item.turnGuard || null, retryServerErrors: item.retryServerErrors !== false,
       forceBearer:item.forceBearer === true, allowCrossProviderFallback: item.allowCrossProviderFallback === true };
     for (const model of new Set(item.models)) {
       if (typeof model !== 'string' || !model.trim()) continue;
@@ -529,7 +530,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const protocol = route.protocol || 'auto';
     const headers = protocol === 'anthropic' && !route.forceBearer ? anthropicHeaders({stream:accept === 'text/event-stream',apiKey:route.key}) : { Authorization: `Bearer ${route.key}`, 'Content-Type': 'application/json', Accept: accept };
     for (const [name, value] of Object.entries(req.headers)) {
-      if (FORWARD_HEADER.test(name) && typeof value === 'string' && value.length <= 512) headers[name] = value;
+      if ((FORWARD_HEADER.test(name) || name === 'x-codex-window-id' || name === 'x-codex-turn-metadata') && typeof value === 'string' && value.length <= 512) headers[name] = value;
     }
     if (route.clientProfile === 'claude' || protocol === 'anthropic') { headers['user-agent'] = 'claude-cli/2.1.221 (external, cli)'; headers['x-app'] = 'cli'; }
     if (codex || route.clientProfile === 'codex') {
@@ -541,8 +542,21 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     return headers;
   }
 
-  async function postUpstream(route, path, body, headers, signal) {
-    return fetchImpl(route.base + path, { method: 'POST', redirect: 'error', signal, body, headers });
+  async function postUpstream(route, path, body, headers, signal, req) {
+    let outgoingBody = body;
+    let outgoingHeaders = headers;
+    if (route.turnGuard?.enabled && typeof body === 'string') {
+      let parsed;
+      try { parsed = JSON.parse(body); } catch {}
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const guarded = applyTurnGuard(route,path,parsed,req?.headers || {});
+        if (guarded.body !== parsed || Object.keys(guarded.headers).length) {
+          outgoingBody = JSON.stringify(guarded.body);
+          outgoingHeaders = {...headers,...guarded.headers};
+        }
+      }
+    }
+    return fetchImpl(route.base + path, { method: 'POST', redirect: 'error', signal, body:outgoingBody, headers:outgoingHeaders });
   }
 
   function upstreamFailure(upstream) {
@@ -640,7 +654,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const request = anthropicToChatRequest(input.value);
     const trimmed = applyContextPolicy(route, request, 'chat');
     const upstream = await postUpstream(route, '/messages', JSON.stringify(chatToAnthropic(trimmed)),
-      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal);
+      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
     if (!usable(upstream)) { const error = upstreamFailure(upstream); await discard(upstream); throw error; }
     if (input.stream) return forward(res, upstream, signal, input.metrics);
     const value = await upstream.json();
@@ -677,7 +691,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
   async function anthropicInboundChatUpstream(route, req, input, res, signal) {
     const chatRequest = applyContextPolicy(route, anthropicToChatRequest(input.value), 'chat');
     const upstream = await postUpstream(route, '/chat/completions', JSON.stringify(chatRequest),
-      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal);
+      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
     if (!usable(upstream)) { const error = upstreamFailure(upstream); await discard(upstream); throw error; }
     if (input.stream) return forwardChatAsAnthropic(upstream, res, signal, input.metrics, chatRequest.model);
     const value = await upstream.json();
@@ -710,7 +724,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const chatRequest = applyContextPolicy(route, input.value, 'chat');
     const anthropicRequest = chatToAnthropic(chatRequest);
     const upstream = await postUpstream(route, '/messages', JSON.stringify(anthropicRequest),
-      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal);
+      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
     if (!usable(upstream)) { const error = upstreamFailure(upstream); await discard(upstream); throw error; }
     if (input.stream) return forwardAnthropicAsChat(upstream, res, signal, input.metrics);
     const value = await upstream.json();
@@ -753,7 +767,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const chatRequest = applyContextPolicy(route, responsesToChatRequest(input.value), 'chat');
     const anthropicRequest = chatToAnthropic(chatRequest);
     const upstream = await postUpstream(route, '/messages', JSON.stringify(anthropicRequest),
-      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal);
+      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
     if (!usable(upstream)) { const error = upstreamFailure(upstream); await discard(upstream); throw error; }
     if (input.stream) return forwardAnthropicAsResponses(upstream, res, signal, input.metrics);
     const value = await upstream.json();
@@ -765,7 +779,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
 
   async function codexChat(route, req, input, res, signal) {
     const payload = chatToResponses(input.value);
-    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal);
+    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal, req);
     if (!usable(upstream)) {
       const error = upstreamFailure(upstream);
       await discard(upstream);
@@ -783,7 +797,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
       throw error;
     }
     const payload = { ...input.value, stream: true, store: false };
-    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal);
+    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal, req);
     if (!usable(upstream)) {
       const error = upstreamFailure(upstream);
       await discard(upstream);
@@ -834,7 +848,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     let upstream;
     try {
       upstream = await postUpstream(route, '/chat/completions', input.body,
-        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal);
+        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
     } catch (error) {
       if (signal.aborted) throw error;
       throw routeError(route, error);
@@ -874,7 +888,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     let upstream;
     try {
       upstream = await postUpstream(route, '/responses', input.body,
-        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal);
+        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
     } catch (error) {
       if (signal.aborted) throw error;
       throw routeError(route, error);

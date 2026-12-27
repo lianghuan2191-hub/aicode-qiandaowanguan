@@ -151,6 +151,29 @@ test('relay inherit strategy uses the route strategy when no global override is 
   }finally{await relay.stop();}
 });
 
+test('relay applies site turn guard before upstream and forwards rotated session headers',async()=>{
+  let forwarded;
+  const relay=createRelay({
+    port:0,
+    routes:async()=>[{siteId:'site',providerId:'site',accountId:'a1',keyId:'k1',siteName:'Demo',accountName:'A1',base:'https://up.test/v1',key:'key-a',models:['m'],turnGuard:{enabled:true,mode:'calls',rotateTurns:15,callFoldEnabled:false,callFoldMaxTurns:80,callFoldKeepTurns:20,callTokenBudget:240000,maxDigestChars:18000}}],
+    fetchImpl:async(url,options)=>{
+      forwarded={headers:options.headers,body:JSON.parse(options.body)};
+      return new Response(JSON.stringify({id:'r1',choices:[{message:{role:'assistant',content:'ok'},finish_reason:'stop'}]}),{status:200,headers:{'content-type':'application/json'}});
+    }
+  });
+  try{
+    const started=await relay.start('local-key');
+    const messages=[];
+    for(let i=0;i<31;i++)messages.push({role:'user',content:`user ${i}`},{role:'assistant',content:`assistant ${i}`});
+    const response=await fetch(started.baseUrl+'/chat/completions',{method:'POST',headers:{authorization:'Bearer local-key','content-type':'application/json','thread-id':'thread-seed'},body:JSON.stringify({model:'m',messages})});
+    assert.equal(response.status,200);
+    await response.text();
+    assert.match(forwarded.body.prompt_cache_key,/^[0-9a-f-]{36}$/i);
+    assert.equal(forwarded.headers['thread-id'],forwarded.body.prompt_cache_key);
+    assert.equal(forwarded.body.client_metadata.turn_guard_seed,'site|thread-seed');
+  }finally{await relay.stop();}
+});
+
 test('relay uses Authorization Bearer for explicitly reused login tokens even with Anthropic protocol', async () => {
   let upstreamHeaders;
   const relay = createRelay({

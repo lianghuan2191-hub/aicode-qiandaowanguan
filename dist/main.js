@@ -7,13 +7,14 @@ const { backupHandlers } = require('./webdav');
 const { readBrowserLogin, loginTimeLeft, withinLoginBudget } = require('./browser-login');
 const { anthropicHeaders, anthropicToChat, anthropicToChatRequest, chatToAnthropic, chatToAnthropicResponse, responsesToChatRequest } = require('./protocols');
 const { trimChatInput, trimResponsesInput } = require('./context');
+const { applyTurnGuard } = require('./turn-guard');
 const keyPool = require('./key-pool');
 let relay;
 let strategy = 'order';
 
-const PLUGIN_VERSION = '1.4.5';
-const BUILD_TIME = '2026-12-22T16:36:29.852Z';
-const SOURCE_HASH = '1f61afc859cf4b08c757452e616a255ba20ef98b85e87ba5f418b5621c42fc95';
+const PLUGIN_VERSION = '1.4.6';
+const BUILD_TIME = '2026-12-27T02:46:02.889Z';
+const SOURCE_HASH = 'dc7dda6e5ce789c4e05d40fb0ea8ff4cb06420e4af42e734edfb50f9cef91cc0';
 const DATA_FILE = 'data://gateway.json';
 const GATEWAY_PORT = process.env.CHECKIN_GATEWAY_TEST_PORT === '0' ? 0 : 18947;
 const PROVIDER_ID = 'gateway';
@@ -102,7 +103,7 @@ function isRecord(value) {
 
 function normalizeSite(input) {
   if (!isRecord(input)) throw new Error('站点配置必须是对象');
-  const site = Object.fromEntries(['id','name','baseUrl','family','enabled','accounts','loginUrl','profilePath','checkinStatusPath','checkinPath','checkinMethod','checkinBody','modelsBase','createdAt','upstreamProtocol','clientProfile','allowCrossProviderFallback','retryServerErrors','contextPolicy','keyStrategy','modelKeys','modelKeyHealth'].map(key => [key, input[key]]));
+  const site = Object.fromEntries(['id','name','baseUrl','family','enabled','accounts','loginUrl','profilePath','checkinStatusPath','checkinPath','checkinMethod','checkinBody','modelsBase','createdAt','upstreamProtocol','clientProfile','allowCrossProviderFallback','retryServerErrors','contextPolicy','turnGuard','keyStrategy','modelKeys','modelKeyHealth'].map(key => [key, input[key]]));
   if (typeof site.id !== 'string' || !/^[\w-]{1,80}$/.test(site.id)) throw new Error('站点标识无效');
   site.name = text(site.name, '站点名称', 100);
   let parsed;
@@ -126,6 +127,7 @@ function normalizeSite(input) {
   site.retryServerErrors = site.retryServerErrors === true;
   site.keyStrategy = ['order','round','priority','weighted','latency'].includes(site.keyStrategy) ? site.keyStrategy || 'priority' : 'priority';
   site.contextPolicy = normalizeContextPolicy(site.contextPolicy);
+  site.turnGuard = normalizeTurnGuard(site.turnGuard);
   site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&(account.modelKeySaved||account.useLoginTokenForModels&&account.credentialSaved)):true);
   site.modelKeyHealth = normalizeKeyHealth(site.modelKeyHealth);
   site.loginUrl = site.loginUrl ? normalizeSitePageUrl(site.loginUrl, site.baseUrl) : `${new URL(site.baseUrl).origin}/`;
@@ -162,6 +164,30 @@ function normalizeContextPolicy(input) {
   return {enabled:value.enabled===true,maxInputTokens:Number.isSafeInteger(value.maxInputTokens)&&value.maxInputTokens>=256?Math.min(value.maxInputTokens,200000):0,
     keepRecent:Number.isSafeInteger(value.keepRecent)?Math.max(1,Math.min(value.keepRecent,100)):8,
     maxToolResultChars:Number.isSafeInteger(value.maxToolResultChars)?Math.max(256,Math.min(value.maxToolResultChars,100000)):12000};
+}
+
+function normalizeTurnGuard(input) {
+  const value = isRecord(input) ? input : {};
+  const integer = (name, fallback, min, max) => Number.isSafeInteger(value[name]) ? Math.max(min, Math.min(max, value[name])) : fallback;
+  const mode = ['turns','handoff','tokens','calls'].includes(value.mode) ? value.mode : 'turns';
+  const maxTurns = integer('maxTurns',85,20,98);
+  const callFoldMaxTurns = integer('callFoldMaxTurns',80,20,200);
+  return {
+    enabled:value.enabled===true,
+    mode,
+    maxTurns,
+    keepRecentTurns:integer('keepRecentTurns',30,4,Math.max(4,maxTurns-5)),
+    handoffKeepTurns:integer('handoffKeepTurns',12,4,Math.max(4,maxTurns-5)),
+    tokenBudget:integer('tokenBudget',260000,10000,300000),
+    foldStep:integer('foldStep',50000,10000,80000),
+    rotateTurns:integer('rotateTurns',75,15,85),
+    callFoldEnabled:value.callFoldEnabled!==false,
+    callFoldMaxTurns,
+    callFoldKeepTurns:integer('callFoldKeepTurns',20,15,Math.max(15,Math.min(45,callFoldMaxTurns-10))),
+    callTokenBudget:integer('callTokenBudget',240000,100000,320000),
+    maxDigestChars:integer('maxDigestChars',18000,2000,60000),
+    logCompactions:value.logCompactions!==false
+  };
 }
 
 function normalizeKeyHealth(input) {
@@ -929,7 +955,7 @@ function publicState(state) {
     loginUrl: site.loginUrl, profilePath: site.profilePath, checkinStatusPath: site.checkinStatusPath,
     checkinPath: site.checkinPath, checkinMethod: site.checkinMethod, modelsBase: site.modelsBase,
     upstreamProtocol:site.upstreamProtocol, clientProfile:site.clientProfile, allowCrossProviderFallback:site.allowCrossProviderFallback,
-    retryServerErrors:site.retryServerErrors, keyStrategy:site.keyStrategy, contextPolicy:site.contextPolicy,
+    retryServerErrors:site.retryServerErrors, keyStrategy:site.keyStrategy, contextPolicy:site.contextPolicy, turnGuard:site.turnGuard,
     modelKeyHealth:site.modelKeyHealth, modelKeys:site.modelKeys.map(({secretRef,...key})=>({...key})),
     accounts: site.accounts.map(account => ({
       id: account.id, name: account.name, userId: account.userId, authType: account.authType,
@@ -1254,7 +1280,7 @@ async function updateSiteOptions(params) {
   return withState(state => {
     const site = findSite(state, siteId);
     const patch = {};
-    for (const key of ['upstreamProtocol','clientProfile','allowCrossProviderFallback','retryServerErrors','keyStrategy','contextPolicy']) {
+    for (const key of ['upstreamProtocol','clientProfile','allowCrossProviderFallback','retryServerErrors','keyStrategy','contextPolicy','turnGuard']) {
       if (options[key] !== undefined) patch[key] = options[key];
     }
     Object.assign(site, patch);
@@ -1264,6 +1290,7 @@ async function updateSiteOptions(params) {
     site.retryServerErrors = site.retryServerErrors === true;
     site.keyStrategy = ['order','round','priority','weighted','latency'].includes(site.keyStrategy) ? site.keyStrategy || 'priority' : 'priority';
     site.contextPolicy = normalizeContextPolicy(site.contextPolicy);
+    site.turnGuard = normalizeTurnGuard(site.turnGuard);
     site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&(account.modelKeySaved||account.useLoginTokenForModels&&account.credentialSaved)):true);
     return uiPublicState(state);
   });
@@ -1846,7 +1873,8 @@ async function routes() {
           clientProfile:keyInfo.clientProfile||site.clientProfile,
           strategy:state.settings.strategy !== 'inherit' ? state.settings.strategy : (keyInfo.strategy || site.keyStrategy || 'order'),
           weight:keyInfo.weight,priority:keyInfo.priority,
-          cooldownUntil:keyInfo.cooldownUntil,forceBearer:keyInfo.credentialType==='login-token',contextPolicy:site.contextPolicy,retryServerErrors:site.retryServerErrors,allowCrossProviderFallback:site.allowCrossProviderFallback});
+          cooldownUntil:keyInfo.cooldownUntil,forceBearer:keyInfo.credentialType==='login-token',contextPolicy:site.contextPolicy,turnGuard:site.turnGuard,
+          retryServerErrors:site.retryServerErrors,allowCrossProviderFallback:site.allowCrossProviderFallback});
       } catch { /* Skip missing secrets. */ }
     }
   }

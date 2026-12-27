@@ -138,6 +138,19 @@ test('replacing an invalid standalone model key clears failure state and restore
   }finally{uninstall();}
 });
 
+test('site turn guard settings normalize safely and survive save/update',async()=>{
+  const site=api.normalizeSite({...siteBase,turnGuard:{enabled:true,mode:'calls',maxTurns:999,keepRecentTurns:999,rotateTurns:3,callFoldKeepTurns:999,tokenBudget:1}});
+  assert.deepEqual(site.turnGuard,{enabled:true,mode:'calls',maxTurns:98,keepRecentTurns:93,handoffKeepTurns:12,tokenBudget:10000,foldStep:50000,rotateTurns:15,callFoldEnabled:true,callFoldMaxTurns:80,callFoldKeepTurns:45,callTokenBudget:240000,maxDigestChars:18000,logCompactions:true});
+  const wrapped=fixtureHost();
+  install(wrapped);
+  try{
+    const saved=await api.uiHandlers['ui.updateSiteOptions']({siteId:'demo',options:{turnGuard:{enabled:true,mode:'handoff',maxTurns:70,keepRecentTurns:20}}});
+    assert.equal(saved.sites[0].turnGuard.enabled,true);
+    assert.equal(saved.sites[0].turnGuard.mode,'handoff');
+    assert.equal(wrapped.state.sites[0].turnGuard.keepRecentTurns,20);
+  }finally{uninstall();}
+});
+
 test('model lab can refresh and test a standalone model key by keyId',async()=>{
   const state=api.emptyState();
   state.sites=[api.normalizeSite({...siteBase,modelKeys:[{id:'standalone',label:'Standalone',secretRef:'model-ref',protocol:'openai',models:['model-a'],routed:true,enabled:true}]})];
