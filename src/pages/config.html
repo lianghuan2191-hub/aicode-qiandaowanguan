@@ -773,6 +773,7 @@
       const keepRecent = Math.max(1, Math.min(100, Math.floor(Number($('#ctx-keep').value) || 8)));
       const maxToolResultChars = Math.max(200, Math.floor(Number($('#ctx-tool').value) || 4000));
       try {
+        const sites = model.state.sites || [];
         const targets = sites.filter(item => item.enabled && (!model.state.settings.defaultSiteId || item.id === model.state.settings.defaultSiteId));
         for (const item of targets) model.state = await call('ui.updateSiteOptions',{siteId:item.id,options:{contextPolicy:{enabled,maxInputTokens,keepRecent,maxToolResultChars}}});
         render(); message('上下文策略已保存');

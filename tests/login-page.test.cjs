@@ -193,6 +193,15 @@ test('inline page JavaScript compiles and login entry copy preserves manual inpu
   assert.doesNotMatch(html,/不要从浏览器存储、开发者工具或网络请求中提取凭据/);
 });
 
+test('saving context policy resolves sites from current page state',async()=>{
+  let update;
+  const f=pageFixture({'ui.updateSiteOptions':async args=>{update=args;return state();}});
+  f.page.renderGateway();
+  const button={dataset:{action:'save-context'},disabled:false};
+  await f.page.onClick({target:{closest:selector=>selector==='[data-action]'?button:null}});
+  assert.deepEqual(JSON.parse(JSON.stringify(update)),{siteId:'demo',options:{contextPolicy:{enabled:false,maxInputTokens:20000,keepRecent:8,maxToolResultChars:4000}}});
+});
+
 test('Sub2API Cookie account edits preserve authType when credentials are left blank',async()=>{
   const cookieAccount={...account,authType:'cookie'};
   const f=pageFixture({'ui.saveAccount':async()=>({account:cookieAccount,state:state()})});

@@ -12,9 +12,9 @@ const keyPool = require('./key-pool');
 let relay;
 let strategy = 'order';
 
-const PLUGIN_VERSION = '1.4.6';
-const BUILD_TIME = '2026-12-27T02:46:02.889Z';
-const SOURCE_HASH = 'dc7dda6e5ce789c4e05d40fb0ea8ff4cb06420e4af42e734edfb50f9cef91cc0';
+const PLUGIN_VERSION = '1.4.7';
+const BUILD_TIME = '2026-12-29T16:09:25.999Z';
+const SOURCE_HASH = '807e97144dec046e6897e64388809d3a8506b0f8f77081087b37b4f19366a9b4';
 const DATA_FILE = 'data://gateway.json';
 const GATEWAY_PORT = process.env.CHECKIN_GATEWAY_TEST_PORT === '0' ? 0 : 18947;
 const PROVIDER_ID = 'gateway';

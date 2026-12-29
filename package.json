@@ -1,6 +1,6 @@
 {
   "name": "checkin-gateway-aicode-plugin",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "private": true,
   "description": "AiCode multi-site check-in gateway plugin",
   "scripts": {
