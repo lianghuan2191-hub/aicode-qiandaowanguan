@@ -30,10 +30,12 @@ function clipToolContent(content, limit) {
 function atomicGroups(items, kind) {
   const ids = new Map();
   const results = new Map();
-  const isCall = item => kind === 'chat' ? item?.role === 'assistant' && Array.isArray(item.tool_calls) : item?.type === 'function_call';
-  const isResult = item => kind === 'chat' ? item?.role === 'tool' : item?.type === 'function_call_output';
+  const responseCalls = new Set(['function_call','custom_tool_call','tool_search_call','local_shell_call','mcp_call','computer_call']);
+  const responseResults = new Set(['function_call_output','custom_tool_call_output','tool_search_output','local_shell_call_output','mcp_call_output','computer_call_output']);
+  const isCall = item => kind === 'chat' ? item?.role === 'assistant' && Array.isArray(item.tool_calls) : responseCalls.has(item?.type);
+  const isResult = item => kind === 'chat' ? item?.role === 'tool' : responseResults.has(item?.type);
   const callIds = item => kind === 'chat' ? (item.tool_calls || []).map(call => call?.id).filter(Boolean) : [item.call_id || item.id].filter(Boolean);
-  const resultId = item => kind === 'chat' ? item.tool_call_id : item.call_id;
+  const resultId = item => kind === 'chat' ? item.tool_call_id : item.call_id || item.id;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (isCall(item)) for (const id of callIds(item)) {
@@ -75,7 +77,7 @@ function groupsFor(messages) {
 function clipGroup(group, kind, maxToolChars) {
   let changed = false;
   const value = group.map(item => {
-    const toolResult = kind === 'chat' ? item?.role === 'tool' : item?.type === 'function_call_output';
+    const toolResult = kind === 'chat' ? item?.role === 'tool' : ['function_call_output','custom_tool_call_output','tool_search_output','local_shell_call_output','mcp_call_output','computer_call_output'].includes(item?.type);
     if (!toolResult) return item;
     const key = kind === 'chat' ? 'content' : 'output';
     const clipped = clipToolContent(item[key], maxToolChars);
@@ -85,11 +87,11 @@ function clipGroup(group, kind, maxToolChars) {
   return {value,changed};
 }
 
-function trimGroups(items, kind, policy = {}) {
+function trimGroups(items, kind, policy = {}, estimateWhole = estimateTokens) {
   const maxInputTokens = Number.isSafeInteger(policy.maxInputTokens) && policy.maxInputTokens > 0 ? policy.maxInputTokens : 0;
   const keepRecent = Number.isSafeInteger(policy.keepRecent) && policy.keepRecent >= 0 ? policy.keepRecent : 8;
   const maxToolChars = Number.isSafeInteger(policy.maxToolResultChars) && policy.maxToolResultChars > 0 ? policy.maxToolResultChars : 12000;
-  const before = estimateTokens(items);
+  const before = estimateWhole(items);
   if (!maxInputTokens || policy.mode === 'off' || before <= maxInputTokens) return {items,meta:{changed:false,safe:true,estimatedBefore:before,estimatedAfter:before,removedGroups:0,clippedResults:0}};
   const atomic=atomicGroups(items,kind);
   if (!atomic.safe) return {items,meta:{changed:false,safe:false,estimatedBefore:before,estimatedAfter:before,removedGroups:0,clippedResults:0,reason:'unpaired_tool_group'}};
@@ -100,12 +102,12 @@ function trimGroups(items, kind, policy = {}) {
   let start=Math.max(0,groups.length-keep);
   let selected=groups.slice(start);
   let flattened=selected.flat();
-  while(estimateTokens(flattened)>maxInputTokens && selected.length>1){
+  while(estimateWhole(flattened)>maxInputTokens && selected.length>1){
     selected.shift();
     start++;
     flattened=selected.flat();
   }
-  const after=estimateTokens(flattened);
+  const after=estimateWhole(flattened);
   if(after>maxInputTokens)return {items,meta:{changed:false,safe:false,estimatedBefore:before,estimatedAfter:before,removedGroups:0,clippedResults,reason:'irreducible_recent_context'}};
   return {items:flattened,meta:{changed:true,safe:true,estimatedBefore:before,estimatedAfter:after,removedGroups:start,clippedResults}};
 }
@@ -118,22 +120,22 @@ function trimChatInput(input, policy = {}) {
   const before=estimateTokens(original);
   const budget=Number.isSafeInteger(policy.maxInputTokens)&&policy.maxInputTokens>0?policy.maxInputTokens:0;
   if(!budget||policy.mode==='off'||before<=budget)return {value:input,meta:{changed:false,safe:true,estimatedBefore:before,estimatedAfter:before,removedGroups:0,clippedResults:0}};
-  const result=trimGroups(conversation,'chat',policy);
+  const result=trimGroups(conversation,'chat',policy,selected=>estimateTokens([...systems,...selected]));
+  if(!result.meta.safe&&systems.length&&result.meta.reason==='irreducible_recent_context')result.meta.reason='system_context_exceeds_budget';
   const combined=[...systems,...result.items];
-  const after=estimateTokens(combined);
-  if(result.meta.changed&&after>budget)return {value:input,meta:{...result.meta,changed:false,safe:false,estimatedAfter:before,removedGroups:0,reason:'system_context_exceeds_budget'}};
-  return result.meta.changed?{value:{...input,messages:combined},meta:{...result.meta,estimatedBefore:before,estimatedAfter:after}}:{value:input,meta:result.meta};
+  return result.meta.changed?{value:{...input,messages:combined},meta:result.meta}:{value:input,meta:result.meta};
 }
 
 function trimResponsesInput(input, policy = {}) {
   if (!input || !Array.isArray(input.input)) return {value:input,meta:null};
   const items=input.input;
-  const before=estimateTokens(items);
+  const estimate=value=>estimateTokens({...(input.instructions==null?{}:{instructions:input.instructions}),input:value});
+  const before=estimate(items);
   const budget=Number.isSafeInteger(policy.maxInputTokens)&&policy.maxInputTokens>0?policy.maxInputTokens:0;
   if(!budget||policy.mode==='off'||before<=budget)return {value:input,meta:{changed:false,safe:true,estimatedBefore:before,estimatedAfter:before,removedGroups:0,clippedResults:0}};
-  const result=trimGroups(items,'responses',policy);
-  if(result.meta.changed&&estimateTokens(result.items)>budget)return {value:input,meta:{...result.meta,changed:false,safe:false,estimatedAfter:before,removedGroups:0,reason:'irreducible_recent_context'}};
-  return result.meta.changed?{value:{...input,input:result.items},meta:{...result.meta,estimatedBefore:before,estimatedAfter:estimateTokens(result.items)}}:{value:input,meta:result.meta};
+  const result=trimGroups(items,'responses',policy,estimate);
+  if(result.meta.reason==='irreducible_recent_context'&&input.instructions!=null)result.meta.reason='instructions_exceed_budget';
+  return result.meta.changed?{value:{...input,input:result.items},meta:result.meta}:{value:input,meta:result.meta};
 }
 
 module.exports={clipText,estimateTokens,groupsFor,trimChatInput,trimResponsesInput};

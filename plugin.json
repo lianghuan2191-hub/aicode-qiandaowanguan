@@ -6,7 +6,7 @@
     "default": "Check-in Gateway",
     "zh-CN": "签到网关"
   },
-  "version": "1.4.7",
+  "version": "1.4.8",
   "publisher": "lianghuan2191-hub",
   "repository": "https://github.com/lianghuan2191-hub/aicode-qiandaowanguan",
   "description": {
@@ -100,8 +100,8 @@
           "zh-CN": "拉取上游模型"
         },
         "description": {
-          "default": "Fetch an account's model catalog using its separate model API key. Never fall back to a sign-in token or cookie for catalog access.",
-          "zh-CN": "只用账号单独提供的模型 API Key 拉取模型，绝不将签到令牌或 Cookie 复用为模型密钥。"
+          "default": "Fetch an account's model catalog using its configured model API key, explicitly enabled Bearer login token, or standalone model key. Never use a cookie as a model credential.",
+          "zh-CN": "使用账号已配置的模型 API Key、显式启用的网页登录 Bearer 令牌或独立模型 Key 拉取模型目录；Cookie 不会作为模型凭据。"
         },
         "inputSchema": "schemas/models.input.json",
         "handler": "tools.models"
@@ -126,8 +126,8 @@
           "zh-CN": "控制本机网关"
         },
         "description": {
-          "default": "Read local relay status, start or stop the loopback-only OpenAI-compatible gateway. It forwards only to explicitly authorized accounts with separate model API keys and never performs check-ins.",
-          "zh-CN": "查询本机转发状态或启动/停止仅绑定 127.0.0.1 的 OpenAI 兼容网关。仅转发至用户明确加入路由且独立配置模型 Key 的账号，绝不执行签到。"
+          "default": "Read local relay status, start or stop the loopback-only OpenAI-compatible gateway. It forwards only to accounts the user explicitly routed with model credentials and never performs check-ins.",
+          "zh-CN": "查询本机转发状态或启动/停止仅绑定 127.0.0.1 的 OpenAI 兼容网关。仅转发至用户明确加入路由且配置了模型 Key 或显式启用网页登录 Bearer 令牌的账号，绝不执行签到。"
         },
         "inputSchema": "schemas/gateway.input.json",
         "handler": "tools.gateway"

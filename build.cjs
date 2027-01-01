@@ -3,61 +3,69 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const manifest = require('./plugin.json');
 
-const root = __dirname;
-const source = path.join(root, 'src');
-const dist = path.join(root, 'dist');
-const manifest = JSON.parse(fs.readFileSync(path.join(root, 'plugin.json'), 'utf8'));
-const generatedAt = new Date().toISOString();
+const targets = new Map([
+  ['runtime', 'dist'], ['pages', 'dist/pages'],
+  ['schemas', 'schemas'], ['skills', 'skills'], ['icons', 'icons']
+]);
 
-function copyTree(from, to) {
-  fs.mkdirSync(to, {recursive: true});
-  for (const entry of fs.readdirSync(from, {withFileTypes: true})) {
-    const sourcePath = path.join(from, entry.name);
-    const targetPath = path.join(to, entry.name);
-    if (entry.isDirectory()) copyTree(sourcePath, targetPath);
-    else fs.copyFileSync(sourcePath, targetPath);
-  }
-}
-
-function sourceHash() {
-  const files = [];
-  function walk(dir, relative = '') {
-    for (const entry of fs.readdirSync(dir, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
-      const rel = path.join(relative, entry.name);
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full, rel);
-      else files.push([rel, fs.readFileSync(full)]);
+function readTree(directory, prefix = '', files = new Map()) {
+  const full = path.join(__dirname, directory);
+  const stat = fs.lstatSync(full);
+  if (stat.isDirectory()) {
+    if (prefix) files.set(prefix, null);
+    for (const name of fs.readdirSync(full).sort((a, b) => a.localeCompare(b, 'en'))) {
+      readTree(`${directory}/${name}`, prefix ? `${prefix}/${name}` : name, files);
     }
+  } else if (stat.isFile()) {
+    files.set(prefix, fs.readFileSync(full));
+  } else {
+    throw new Error(`Not a regular file or directory: ${directory}`);
   }
-  walk(source);
+  return files;
+}
+
+function readOutputs() {
+  const files = new Map();
+  for (const name of ['dist', 'schemas', 'skills', 'icons']) readTree(name, name, files);
+  return files;
+}
+
+function planBuild(builtAt) {
+  const source = readTree('src');
   const hash = crypto.createHash('sha256');
-  for (const [name, data] of files) {
-    hash.update(name);
-    hash.update('\0');
-    hash.update(data);
-    hash.update('\0');
+  const files = new Map();
+  for (const [name, data] of source) {
+    if (data !== null) hash.update(name).update('\0').update(data).update('\0');
+    const [dir, ...rest] = name.split('/');
+    if (!targets.has(dir)) continue;
+    const output = [targets.get(dir), ...rest].join('/');
+    if (files.has(output)) throw new Error(`Duplicate build target: ${output}`);
+    files.set(output, data);
   }
-  return hash.digest('hex');
+  for (const dir of targets.keys()) {
+    if (source.get(dir) !== null) throw new Error(`Missing source directory: src/${dir}`);
+  }
+  const info = {version: String(manifest.version), builtAt, sourceHash: hash.digest('hex')};
+  files.set('dist/build-info.json', Buffer.from(JSON.stringify(info, null, 2) + '\n'));
+  for (const name of ['dist/main.js', 'dist/pages/config.html', 'dist/pages/overlay.html']) {
+    const text = files.get(name).toString('utf8');
+    files.set(name, Buffer.from(text.replaceAll('__PLUGIN_VERSION__', info.version)
+      .replaceAll('__BUILD_TIME__', info.builtAt).replaceAll('__SOURCE_HASH__', info.sourceHash)));
+  }
+  return {info, files};
 }
 
-fs.rmSync(dist, {recursive: true, force: true});
-copyTree(path.join(source, 'runtime'), dist);
-copyTree(path.join(source, 'pages'), path.join(dist, 'pages'));
-copyTree(path.join(source, 'schemas'), path.join(root, 'schemas'));
-copyTree(path.join(source, 'skills'), path.join(root, 'skills'));
-copyTree(path.join(source, 'icons'), path.join(root, 'icons'));
-
-const info = {
-  version: String(manifest.version),
-  builtAt: generatedAt,
-  sourceHash: sourceHash()
-};
-fs.writeFileSync(path.join(dist, 'build-info.json'), JSON.stringify(info, null, 2) + '\n');
-
-for (const file of [path.join(dist, 'main.js'), path.join(dist, 'pages/config.html'), path.join(dist, 'pages/overlay.html')]) {
-  let text = fs.readFileSync(file, 'utf8');
-  text = text.replaceAll('__PLUGIN_VERSION__', info.version).replaceAll('__BUILD_TIME__', info.builtAt).replaceAll('__SOURCE_HASH__', info.sourceHash);
-  fs.writeFileSync(file, text);
+if (require.main === module) {
+  const {info, files} = planBuild(new Date().toISOString());
+  fs.rmSync(path.join(__dirname, 'dist'), {recursive: true, force: true});
+  for (const [name, data] of files) {
+    const file = path.join(__dirname, name);
+    if (data === null) fs.mkdirSync(file, {recursive: true});
+    else fs.writeFileSync(file, data);
+  }
+  console.log(`Built checkin-gateway ${info.version} at ${info.builtAt} (${info.sourceHash.slice(0, 12)})`);
 }
-console.log(`Built checkin-gateway ${info.version} at ${info.builtAt} (${info.sourceHash.slice(0, 12)})`);
+
+module.exports = {planBuild, readOutputs, readTree};

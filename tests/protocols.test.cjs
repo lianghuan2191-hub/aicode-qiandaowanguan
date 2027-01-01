@@ -149,6 +149,23 @@ test('Anthropic SSE emits text and multiple tool blocks as OpenAI chunks', () =>
   assert.equal(stream.handle({ type: 'message_stop' }), 'data: [DONE]\n\n');
 });
 
+test('Anthropic SSE keeps cumulative split usage totals current and emits one final chat finish', () => {
+  const stream = anthropicSseToChatEvents();
+  stream.handle({ type: 'message_start', message: { id: 'msg-1', model: 'm', usage: { input_tokens: 11 } } });
+  const first = stream.handle({ type: 'message_delta', delta: { stop_reason: null }, usage: { output_tokens: 3 } });
+  const second = stream.handle({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 7 } });
+  const firstChunk = JSON.parse(first.slice(6));
+  const secondChunk = JSON.parse(second.slice(6));
+  assert.deepEqual(firstChunk.usage, { prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 });
+  assert.equal(firstChunk.choices[0].finish_reason, null);
+  assert.deepEqual(secondChunk.usage, { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 });
+  assert.equal(secondChunk.choices[0].finish_reason, 'stop');
+  const done = stream.handle({ type: 'message_stop' });
+  assert.equal(done, 'data: [DONE]\n\n');
+  assert.equal(done.match(/data: \[DONE\]/g).length, 1);
+  assert.throws(() => stream.handle({ type: 'message_stop' }), /message_stop/);
+});
+
 test('Anthropic SSE errors are explicit and headers are standard protocol headers', () => {
   const stream = anthropicSseToChatEvents();
   assert.throws(() => stream.handle({ type: 'error', error: { message: 'upstream broke' } }), /upstream broke/);

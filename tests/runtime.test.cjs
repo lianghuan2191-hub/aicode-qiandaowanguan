@@ -133,8 +133,211 @@ test('replacing an invalid standalone model key clears failure state and restore
     assert.equal(key.lastFailureAt,0);
     assert.equal(key.lastFailureStatus,0);
     assert.equal(key.routed,true);
-    assert.equal(wrapped.vault.get('checkin-gateway.account.old-model-ref'),'new-secret');
+    assert.notEqual(key.secretRef,'old-model-ref');
+    assert.equal(wrapped.vault.get('checkin-gateway.account.'+key.secretRef),'new-secret');
+    assert.equal(wrapped.vault.has('checkin-gateway.account.old-model-ref'),false);
     assert.equal(result.keyPool.active,1);
+  }finally{uninstall();}
+});
+
+test('failed replacement of an existing model key keeps its previous secret',async()=>{
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({...siteBase,modelKeys:[
+    {id:'existing',label:'Original',secretRef:'existing-ref',models:['model-a'],enabled:true,routed:true},
+    {id:'conflict',label:'Taken',secretRef:'conflict-ref',models:['model-b'],enabled:true,routed:true}
+  ]})];
+  const wrapped=fixtureHost({state,secrets:{'checkin-gateway.account.existing-ref':'old-secret','checkin-gateway.account.conflict-ref':'other-secret'}});
+  install(wrapped);
+  try{
+    await assert.rejects(api.uiHandlers['ui.saveModelKey']({siteId:'demo',apiKey:'replacement-secret',modelKey:{id:'existing',label:'Taken',models:['model-a'],enabled:true,routed:true}}),/同名模型 Key/);
+    assert.equal(wrapped.state.sites[0].modelKeys.find(key=>key.id==='existing').secretRef,'existing-ref');
+    assert.equal(wrapped.vault.get('checkin-gateway.account.existing-ref'),'old-secret');
+    assert.equal([...wrapped.vault.keys()].some(key=>key!=='checkin-gateway.account.existing-ref'&&wrapped.vault.get(key)==='replacement-secret'),false);
+  }finally{uninstall();}
+});
+
+test('gateway routes keep internal key references and ignore stale or aborted key outcomes',async()=>{
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({...siteBase,modelKeys:[{id:'standalone',label:'Standalone',secretRef:'key-ref',models:['model-a'],enabled:true,routed:true}]})];
+  const wrapped=fixtureHost({state,secrets:{'checkin-gateway.account.key-ref':'model-secret'}});
+  install(wrapped);
+  try{
+    const routes=await api.routes();
+    assert.equal(routes.length,1);
+    assert.equal(routes[0].secretRef,'key-ref');
+    assert.equal(routes[0].modelMap['Demo/model-a'],'model-a');
+    const now=Date.now(), day=api.today();
+    const next=api.validateState(wrapped.state);
+    const route={siteId:'demo',keyId:'standalone',secretRef:'key-ref'};
+    assert.equal(api.applyKeyResult(next,{...route,secretRef:'old-ref'},{ok:false,status:401,classification:{kind:'invalid',invalid:true}},now,day),false);
+    assert.equal(api.applyKeyResult(next,route,{ok:false,status:499,classification:{kind:'aborted',invalid:false,cooldownUntil:null}},now,day),false);
+    assert.equal(next.sites[0].modelKeys[0].stats.failed,0);
+    assert.equal(next.sites[0].modelKeyHealth.daily[day],undefined);
+    assert.equal(api.applyKeyResult(next,route,{ok:true,latencyMs:12,usage:{totalTokens:9,inputTokens:4,outputTokens:5},classification:{kind:'ok'}},now,day),true);
+    assert.equal(next.sites[0].modelKeys[0].stats.success,1);
+    assert.equal(next.sites[0].modelKeyHealth.daily[day].requests,1);
+    assert.equal(next.sites[0].modelKeyHealth.daily[day].totalTokens,9);
+    const view=api.publicState(next);
+    assert.equal(view.keyPool.active,1);
+    assert.equal(view.keyPool.bySite[0].status,'configured');
+    assert.equal(view.keyPool.todayStats.requests,1);
+    assert.equal(view.keyPool.todayStats.totalTokens,9);
+  }finally{uninstall();}
+});
+
+test('deleting a site removes its unreferenced standalone model key secret',async()=>{
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({...siteBase,accounts:[],modelKeys:[{id:'standalone',label:'Standalone',secretRef:'standalone-ref',models:['m'],enabled:true,routed:true}]})];
+  const wrapped=fixtureHost({state,secrets:{'checkin-gateway.account.standalone-ref':'standalone-secret'}});
+  install(wrapped);
+  try{
+    const result=await api.uiHandlers['ui.deleteSite']({siteId:'demo'});
+    assert.equal(result.sites.length,0);
+    assert.equal(wrapped.vault.has('checkin-gateway.account.standalone-ref'),false);
+  }finally{uninstall();}
+});
+
+test('missing Xingchi status fields stay unknown and do not submit check-in',async()=>{
+  const state=api.emptyState();
+  state.sites=[api.normalizeSite({...siteBase,baseUrl:'https://xingchiapi.com',family:'sub2api',accounts:[{...account,userId:'59767'}]})];
+  let posts=0;
+  const wrapped=fixtureHost({state,secrets:{['checkin-gateway.account.'+account.vaultRef]:'xingchi-token'},http:async params=>{
+    const path=new URL(params.url).pathname;
+    if(path==='/api/v1/auth/me')return response({status:200,body:{code:0,data:{id:'59767',username:'fixture',balance:1000}}});
+    if(path==='/api/v1/user/checkin'&&params.method==='GET')return response({status:200,body:{code:0,message:'success',data:{enabled:true}}});
+    if(path==='/api/v1/user/checkin'&&params.method==='POST'){posts++;return response({status:200,body:{code:0}});}
+    throw new Error('unexpected '+params.url);
+  }});
+  install(wrapped);
+  try{
+    const result=await api.toolHandlers['tools.checkin']({siteId:'demo',accountId:'main'});
+    assert.equal(result.results[0].status,'unknown');
+    assert.equal(posts,0);
+  }finally{uninstall();}
+});
+
+test('stale scheduled running state is retried after ten minutes',async()=>{
+  const state=api.emptyState();
+  state.settings.autoCheckin=true;
+  state.settings.dailyTime='00:00';
+  state.settings.lastRunDate=api.today();
+  state.settings.lastRunAt=Date.now()-11*60*1000;
+  state.settings.lastRunStatus='running';
+  const wrapped=fixtureHost({state});
+  install(wrapped);
+  try{
+    await api.scheduleTick();
+    assert.equal(wrapped.state.settings.lastRunStatus,'success');
+    assert.ok(wrapped.state.settings.lastRunAt>Date.now()-60*1000);
+  }finally{uninstall();}
+});
+
+test('overlay toggle creates and closes the surface while persisting enabled state',async()=>{
+  const wrapped=fixtureHost();
+  const original=wrapped.host;
+  let visible=false;
+  wrapped.host=async(method,params)=>{
+    if(method==='host.overlay.create'){visible=true;return {overlayId:'overlay-1'};}
+    if(method==='host.overlay.close'){visible=false;return {ok:true};}
+    return original(method,params);
+  };
+  install(wrapped);
+  try{
+    const opened=await api.uiHandlers['ui.overlayToggle']({enabled:true});
+    assert.equal(visible,true);
+    assert.equal(opened.settings.overlayEnabled,true);
+    assert.equal(wrapped.state.settings.overlayEnabled,true);
+    const closed=await api.uiHandlers['ui.overlayToggle']({enabled:false});
+    assert.equal(visible,false);
+    assert.equal(closed.settings.overlayEnabled,false);
+    assert.equal(wrapped.state.settings.overlayEnabled,false);
+  }finally{uninstall();}
+});
+
+test('failed overlay state write closes the created surface and leaves disabled state',async()=>{
+  const wrapped=fixtureHost();
+  const original=wrapped.host;
+  let visible=false;
+  wrapped.host=async(method,params)=>{
+    if(method==='host.overlay.create'){visible=true;return {overlayId:'overlay-1'};}
+    if(method==='host.overlay.close'){visible=false;return {ok:true};}
+    if(method==='host.fs.write')throw new Error('state write failed');
+    return original(method,params);
+  };
+  install(wrapped);
+  try{
+    await assert.rejects(api.uiHandlers['ui.overlayToggle']({enabled:true}),/state write failed/);
+    assert.equal(visible,false);
+    assert.equal(wrapped.state.settings.overlayEnabled,false);
+  }finally{uninstall();}
+});
+
+test('boot reports an overlay create refusal without claiming startup success',async()=>{
+  const state=api.emptyState();
+  state.settings.overlayEnabled=true;
+  const wrapped=fixtureHost({state});
+  const original=wrapped.host;
+  let creates=0;
+  wrapped.host=async(method,params)=>{
+    if(method==='host.overlay.create'){creates++;return {ok:false};}
+    if(method==='host.providers.setApiKey')return {};
+    if(method==='host.providers.listModels')return {models:[]};
+    return original(method,params);
+  };
+  install(wrapped);
+  try{
+    const result=await api.hookHandlers['hooks.boot']();
+    assert.equal(creates,1);
+    assert.equal(result.started,undefined);
+    assert.match(result.logs.join(' '),/未能恢复已启用的悬浮窗/);
+  }finally{
+    await api.hookHandlers['hooks.stop']();
+    uninstall();
+  }
+});
+
+test('backup import clears the overlay setting and closes the live surface',async()=>{
+  const state=api.emptyState();
+  state.settings.overlayEnabled=true;
+  const wrapped=fixtureHost({state});
+  const original=wrapped.host;
+  let closes=0;
+  wrapped.host=async(method,params)=>{
+    if(method==='host.overlay.close'){closes++;return {ok:true};}
+    return original(method,params);
+  };
+  const backup={format:'checkin-gateway-backup',version:1,state:api.emptyState()};
+  install(wrapped);
+  try{
+    await api.uiHandlers['ui.import']({text:JSON.stringify(backup),passphrase:''});
+    assert.equal(closes,1);
+    assert.equal(wrapped.state.settings.overlayEnabled,false);
+  }finally{uninstall();}
+});
+
+test('overlay setting defaults to off and persists explicit user selection',()=>{
+  const state=api.emptyState();
+  assert.equal(state.settings.overlayEnabled,false);
+  assert.equal(api.validateState({sites:[],settings:{}}).settings.overlayEnabled,false);
+  assert.equal(api.validateState({sites:[],settings:{overlayEnabled:true}}).settings.overlayEnabled,true);
+  assert.equal(api.validateState({sites:[],settings:{overlayEnabled:false}}).settings.overlayEnabled,false);
+});
+
+test('overlay context protection summary follows the selected gateway route scope',async()=>{
+  const state=api.emptyState();
+  state.sites=[
+    api.normalizeSite({...siteBase,id:'context',name:'Context',contextPolicy:{enabled:true,maxInputTokens:20000},turnGuard:{enabled:false},modelKeys:[{id:'context-key',label:'Context key',secretRef:'context-key-ref',models:['m'],routed:true,enabled:true}]}),
+    api.normalizeSite({...siteBase,id:'turn-guard',name:'Turn guard',contextPolicy:{enabled:false},turnGuard:{enabled:true},modelKeys:[{id:'guard-key',label:'Guard key',secretRef:'guard-key-ref',models:['m'],routed:true,enabled:true}]}),
+    api.normalizeSite({...siteBase,id:'unrouted',name:'Unrouted',contextPolicy:{enabled:true},turnGuard:{enabled:true}})
+  ];
+  const wrapped=fixtureHost({state});
+  install(wrapped);
+  try{
+    const all=await api.uiHandlers['ui.pocket']({});
+    assert.deepEqual(all.contextProtection,{scope:'all',routeSites:2,contextSites:1,turnGuardSites:1});
+    await api.uiHandlers['ui.setSettings']({settings:{defaultSiteId:'context'}});
+    const selected=await api.uiHandlers['ui.pocket']({});
+    assert.deepEqual(selected.contextProtection,{scope:'selected',routeSites:1,contextSites:1,turnGuardSites:0});
   }finally{uninstall();}
 });
 

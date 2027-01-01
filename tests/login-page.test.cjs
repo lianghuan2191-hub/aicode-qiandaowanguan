@@ -128,9 +128,14 @@ test('dialog has an accessible name, receives initial focus, traps Tab, and rest
   f.page.closeDialog();assert.equal(f.document.activeElement,trigger);
 });
 
-test('mobile floating-window action keeps its label and hit area',()=>{
+test('mobile floating-window action keeps its label, hit area and re-syncs after async mount',()=>{
   assert.ok(appBundle.includes('pocket'));
   assert.ok(appBundle.includes('\\u60AC\\u6D6E\\u7A97'));
+  assert.match(html,/ui\.overlayToggle/);
+  assert.match(html,/overlayEnabled \? '关闭悬浮窗' : '开启悬浮窗'/);
+  assert.match(html,/new MutationObserver\(syncOverlayButton\)/);
+  assert.match(html,/overlayButton\.disabled = !model\.state/);
+  assert.match(html,/aria-pressed/);
   assert.match(glassTheme,/\.gateway-config \.hero > \.row \.btn\.soft/);
   assert.match(glassTheme,/min-width: 78px/);
   assert.doesNotMatch(glassTheme,/\.hero > \.row \.btn\.soft \{ width: 40px; overflow: hidden; padding: 0; font-size: 0;/);
@@ -450,6 +455,29 @@ test('opening a browser is mutually exclusive with capture and still asks before
   assert.match(f.node('browser-description').textContent,/只打开网页，不读取浏览器登录信息/);
   await f.node('browser-deny').click();execution.resolve({code:'TOOL_USER_REJECTED'});await opening;
   assert.deepEqual(f.resolutions,[{id:'open',choice:'reject'}]);assert.equal(f.node('browser-approval').hidden,true);
+});
+
+test('overlay action is disabled when dashboard state is unavailable without calling the host',async()=>{
+  const f=pageFixture();
+  f.page.model.state=null;
+  const button={dataset:{action:'pocket'},disabled:false};
+  await f.page.onClick({target:{closest:selector=>selector==='[data-action]'?button:null}});
+  assert.equal(f.calls.length,0);
+  assert.match(f.node('toast').textContent,/签到数据尚不可用/);
+});
+
+test('gateway stop asks with fresh active request count before calling stop',async()=>{
+  const calls=[];
+  const gateway={running:true,baseUrl:'http://127.0.0.1:18947/v1',active:2,requests:3,failed:0,usage:{totalTokens:1,reported:1},modelCount:1};
+  const f=pageFixture({
+    'ui.gateway':async args=>{calls.push(clone(args));return args.action==='status'?{gateway}:{gateway:{...gateway,active:0}};},
+    'ui.state':async()=>state()
+  });
+  f.page.model.state.gateway={running:true,active:0};
+  await f.page.onClick({target:{closest:selector=>selector==='[data-action]'?{dataset:{action:'gw-stop'},disabled:false}:null}});
+  assert.deepEqual(calls.map(item=>item.action),['status','stop']);
+  assert.equal(calls[1].confirmedActive,2);
+  assert.equal(f.confirmations.calls[0],'停止会中断 2 个正在转发的请求，继续？');
 });
 
 test('Escape denies a visible approval first, then closes the import dialog',async()=>{

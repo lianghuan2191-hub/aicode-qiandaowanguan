@@ -310,6 +310,13 @@ function anthropicToChat(value, model) {
 
 function anthropicSseToChatEvents() {
   const state = { id: undefined, model: undefined, created: Math.floor(Date.now() / 1000), blocks: new Map(), nextToolIndex: 0, failed: false, stopped: false };
+  const updateUsage = usage => {
+    if (!usage) return state.usage;
+    const input = usage.input_tokens ?? state.usage?.prompt_tokens ?? 0;
+    const output = usage.output_tokens ?? state.usage?.completion_tokens ?? 0;
+    state.usage = { prompt_tokens: input, completion_tokens: output, total_tokens: usage.total_tokens ?? input + output };
+    return state.usage;
+  };
   const chunk = (delta, finishReason = null, usage) => {
     const value = { id: state.id ?? 'chatcmpl-anthropic-stream', object: 'chat.completion.chunk', created: state.created,
       model: state.model ?? '', choices: [{ index: 0, delta, finish_reason: finishReason }] };
@@ -331,9 +338,7 @@ function anthropicSseToChatEvents() {
       const message = event.message ?? {};
       state.id = message.id;
       state.model = message.model;
-      const usage = message.usage ? { prompt_tokens: message.usage.input_tokens ?? 0, completion_tokens: 0,
-        total_tokens: message.usage.input_tokens ?? 0 } : undefined;
-      out.push(chunk({ role: 'assistant' }, null, usage));
+      out.push(chunk({ role: 'assistant' }, null, updateUsage(message.usage)));
     } else if (type === 'content_block_start') {
       const index = event.index;
       const block = event.content_block;
@@ -363,9 +368,10 @@ function anthropicSseToChatEvents() {
         out.push(chunk({ tool_calls: [{ index: current.toolIndex, function: { arguments: delta.partial_json } }] }));
       } else throw protocolError('content_block_delta type does not match its block');
     } else if (type === 'message_delta') {
-      const usage = event.usage ? { prompt_tokens: event.usage.input_tokens ?? 0, completion_tokens: event.usage.output_tokens ?? 0,
-        total_tokens: (event.usage.input_tokens ?? 0) + (event.usage.output_tokens ?? 0) } : undefined;
-      out.push(chunk({}, anthropicStopReason(event.delta?.stop_reason), usage));
+      const reason = event.delta?.stop_reason;
+      const finishReason = reason && !state.finishReason ? anthropicStopReason(reason) : null;
+      if (finishReason) state.finishReason = finishReason;
+      out.push(chunk({}, finishReason, updateUsage(event.usage)));
     } else if (type === 'message_stop') {
       state.stopped = true;
       out.push('data: [DONE]\n\n');

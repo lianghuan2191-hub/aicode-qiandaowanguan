@@ -196,7 +196,8 @@ function normalizeKeyHealth(input) {
   return {daily:Object.fromEntries(Object.entries(daily).filter(([key])=>key.length===10&&key[4]==='-'&&key[7]==='-').slice(-30).map(([key,item])=>[key,
     {requests:Number.isSafeInteger(item?.requests)?Math.max(0,item.requests):0,success:Number.isSafeInteger(item?.success)?Math.max(0,item.success):0,
       failed:Number.isSafeInteger(item?.failed)?Math.max(0,item.failed):0,inputTokens:Number.isSafeInteger(item?.inputTokens)?Math.max(0,item.inputTokens):0,
-      outputTokens:Number.isSafeInteger(item?.outputTokens)?Math.max(0,item.outputTokens):0,totalTokens:Number.isSafeInteger(item?.totalTokens)?Math.max(0,item.totalTokens):0}]))};
+      outputTokens:Number.isSafeInteger(item?.outputTokens)?Math.max(0,item.outputTokens):0,totalTokens:Number.isSafeInteger(item?.totalTokens)?Math.max(0,item.totalTokens):0,
+      reportedUsage:Number.isSafeInteger(item?.reportedUsage)?Math.max(0,item.reportedUsage):0}]))};
 }
 
 function normalizeAccount(input) {
@@ -318,7 +319,7 @@ function emptyState() {
     version: 1,
     sites: [],
     ledger: [],
-    settings: { port: GATEWAY_PORT, strategy: 'inherit', defaultSiteId: '', autoStart: false, autoCheckin: false, dailyTime: '08:00', notification: false, lastRunDate: '', lastRunAt: 0, lastRunStatus: 'never', allowCrossProviderFallback: false, retryServerErrors: false },
+    settings: { port: GATEWAY_PORT, strategy: 'inherit', defaultSiteId: '', autoStart: false, autoCheckin: false, overlayEnabled: false, dailyTime: '08:00', notification: false, lastRunDate: '', lastRunAt: 0, lastRunStatus: 'never', allowCrossProviderFallback: false, retryServerErrors: false },
     updatedAt: Date.now()
   };
 }
@@ -350,6 +351,7 @@ function validateState(input) {
     state.settings.allowCrossProviderFallback = input.settings.allowCrossProviderFallback === true;
     state.settings.retryServerErrors = input.settings.retryServerErrors === true;
     state.settings.autoCheckin = input.settings.autoCheckin === true;
+    state.settings.overlayEnabled = input.settings.overlayEnabled === true;
     state.settings.dailyTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(input.settings.dailyTime || '') ? input.settings.dailyTime : '08:00';
     state.settings.notification = input.settings.notification === true;
     state.settings.lastRunDate = String(input.settings.lastRunDate || '').slice(0, 10);
@@ -392,8 +394,10 @@ function validateCredential(value) {
 
 async function saveCredential(id, value) {
   validateCredential(value);
-  const saved = await hostCall('host.secrets.set', { key: secretKey(id), value: value.trim() });
-  if (saved?.ok === false) throw new Error('凭据保存失败');
+  return locked('credential:'+id,async()=>{
+    const saved = await hostCall('host.secrets.set', { key: secretKey(id), value: value.trim() });
+    if (saved?.ok === false) throw new Error('凭据保存失败');
+  });
 }
 
 function secretKey(id) {
@@ -401,7 +405,21 @@ function secretKey(id) {
 }
 
 async function deleteCredential(id) {
-  await hostCall('host.secrets.delete', { key: secretKey(id) });
+  return locked('credential:'+id,async()=>{await hostCall('host.secrets.delete', { key: secretKey(id) });});
+}
+
+function credentialReferenced(state, id) {
+  return state.sites.some(site => site.accounts.some(account =>
+    account.credentialSaved && vaultId(site,account) === id || account.modelKeySaved && vaultId(site,account)+'.models' === id
+  ) || site.modelKeys.some(key => !key.legacy && key.secretRef === id));
+}
+
+async function deleteUnreferencedCredential(id) {
+  if (!id) return;
+  return locked('credential:'+id,async()=>{
+    const state = await readState();
+    if (!credentialReferenced(state,id)) await hostCall('host.secrets.delete',{key:secretKey(id)});
+  });
 }
 
 function panelFailure(response, label) {
@@ -544,7 +562,7 @@ async function tryReadCheckinStatus(site, account, signal, protocol, noRefresh =
 
     if (status === 404 || status === 405) continue;
     if (!panelOK(response, site)) {
-      if (pair.xingchi && isRecord(response.json) && String(response.json.message) === 'success') return { status, checked:null, problem:'站点签到接口已返回，但未返回可识别的签到状态。' };
+      if (pair.xingchi && isRecord(response.json) && String(response.json.message) === 'success') return { status, checked:null, unknown:true, problem:'站点签到接口已返回，但未返回可识别的签到状态。' };
       const problem = panelFailure(response, '读取签到状态失败');
       if (!isRecord(response.json) && status >= 200 && status < 300 && pairs.length > 1) { nonJsonProblem = problem; continue; }
       return { status, checked:null, problem };
@@ -553,16 +571,19 @@ async function tryReadCheckinStatus(site, account, signal, protocol, noRefresh =
     const data = isRecord(root.data) ? root.data : root;
     let checked = checkedIn(data) ?? (isRecord(data.stats) ? checkedIn(data.stats) : null);
     if (checked === null && isRecord(data.status)) checked = checkedIn(data.status);
-    if (checked === null && pair.xingchi) checked = Boolean(data.claimed_today) || String(data.last_checkin_date || '') === today();
+    if (checked === null && pair.xingchi) {
+      if (typeof data.claimed_today === 'boolean') checked = data.claimed_today;
+      else if (typeof data.last_checkin_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.last_checkin_date)) checked = data.last_checkin_date === today();
+    }
     if (checked === null && pair.jarvis && isRecord(data.checkin) && typeof data.checkin.done === 'boolean') checked = data.checkin.done;
     if (checked === null) {
       for (const key of ['check_in','checkin','done']) {
         if (typeof data[key] === 'boolean') { checked = data[key]; break; }
       }
     }
-    let problem = '';
+    let problem = '', unknown = false;
     if (data.enabled === false || data.admin_disabled === true) problem = '此站点暂未开放签到。';
-    else if ((pair.xingchi || pair.jarvis) && checked === null) problem = '站点未返回可识别的今日签到状态，请核对接口或在网页签到。';
+    else if ((pair.xingchi || pair.jarvis) && checked === null) { problem = '站点未返回可识别的今日签到状态，请核对接口或在网页签到。'; unknown = true; }
     else if (data.turnstile_required || data.captcha_required || data.requires_verification) problem = '请在站点页面完成人工验证和签到。';
     else if ([data.eligible, data.tokens_met, data.can_checkin, data.can_check_in].includes(false)) problem = '当前账号暂不满足领取条件，请到站点查看。';
     let satisfied = false;
@@ -575,9 +596,9 @@ async function tryReadCheckinStatus(site, account, signal, protocol, noRefresh =
       }
     }
     if (checked === null && !pair.xingchi && (data.can_check_in === true || data.can_checkin === true)) checked = false;
-    if (checked === null && !problem) return { status, checked:null, problem:'站点未返回明确的今日签到状态，请核对接口或在网页签到。' };
+    if (checked === null && !problem) return { status, checked:null, unknown:true, problem:'站点未返回明确的今日签到状态，请核对接口或在网页签到。' };
     const json = pair.json || pair.xingchi || (pair.post === '/api/v1/redeem/checkin' && Array.isArray(data.rewards) && data.streak_day != null);
-    return { status, checked, problem:checked === true ? '' : problem, satisfied,
+    return { status, checked, unknown, problem:checked === true ? '' : problem, satisfied,
       topUp:pair.topUp === true, topUpClaimed:pair.topUp === true && data.claimed_today === true,
       protocol:{ ...pair, json }, balance:pair.topUp ? finite(data.balance) : null };
   }
@@ -738,30 +759,39 @@ function applyProfile(target, result) {
 }
 
 async function refreshOne(site, source) {
-  return locked(`${site.id}:${source.id}`,async()=>{
-    const account = await prepareAccount(site, source);
-    const unit = await configuredQuota(site, account);
-    const result = await readStatus(site, account);
+  return locked('site:'+site.id,()=>locked(`${site.id}:${source.id}`,async()=>{
+    const latest = await readState();
+    const currentSite = findSite(latest, site.id);
+    const current = findAccount(latest, site.id, source.id);
+    if (!currentSite.enabled || !current.enabled || currentSite.baseUrl !== site.baseUrl || current.vaultRef !== source.vaultRef) {
+      throw new Error('站点或账号已更改，请刷新');
+    }
+    const account = await prepareAccount(currentSite, current);
+    const unit = await configuredQuota(currentSite, account);
+    const result = await readStatus(currentSite, account);
     result.quotaPerUnit = result.directBalance ? 1 : result.quotaPerUnit || unit;
     if (result.balance !== null) result.balance /= result.quotaPerUnit;
     await withState(state => {
-      const target = findAccount(state, site.id, source.id);
-      if (target.vaultRef !== source.vaultRef) throw new Error('账号已在刷新期间变更，已丢弃本次结果');
+      const target = findAccount(state, currentSite.id, current.id);
+      if (target.vaultRef !== current.vaultRef) throw new Error('账号已在刷新期间变更，已丢弃本次结果');
       applyProfile(target, result);
     });
     const { info, ...summary } = result;
     if (info?.problem) summary.message = `已读取账号资料。${info.problem}`;
     return redact(summary);
-  });
+  }));
 }
 
 async function performCheckin(site, source, options = {}, signal = checkinController.signal) {
   const lockKey = `${site.id}:${source.id}`;
   if (signal.aborted) throw new Error('签到任务已停止');
-  if (startedCheckins.has(lockKey)) throw new Error('该账号已有签到任务在进行中，请等它结束后再试');
-  const task = locked(lockKey, () => runCheckin(site, source, options, signal));
-  startedCheckins.set(lockKey, task);
-  try { return await task; } finally { startedCheckins.delete(lockKey); }
+  const reservation=await locked('site:'+site.id,()=>{
+    if (startedCheckins.has(lockKey)) throw new Error('该账号已有签到任务在进行中，请等它结束后再试');
+    const task=locked(lockKey,()=>runCheckin(site,source,options,signal));
+    startedCheckins.set(lockKey,task);
+    return {task};
+  });
+  try{return await reservation.task;}finally{startedCheckins.delete(lockKey);}
 }
 
 async function runCheckin(site, source, options, signal) {
@@ -793,7 +823,7 @@ async function runCheckin(site, source, options, signal) {
   };
   if (before.info?.satisfied) return stop('already',before.info.problem||'站点当前余额已满足每日领取目标。');
   if (before.checkin === true && !protocol?.topUp) return stop('already', '站点确认今日已签到，余额已刷新。');
-  if (before.info?.problem) return stop('error', before.info.problem);
+  if (before.info?.problem) return stop(before.info.unknown ? 'unknown' : 'error', before.info.problem);
   if ((!site.checkinPath && !protocol?.post && (isSub || site.family === 'custom')) || (!manual && before.checkin === null)) {
     return stop('unknown', site.checkinPath ? '未能确认今日签到状态，已跳过。核实后可手动确认重试。' : '请填写匹配的签到状态和提交路径，或在站点网页签到。');
   }
@@ -931,22 +961,100 @@ function gatewayStatus() {
     usage:{reported:0, totalTokens:null, inputTokens:null, outputTokens:null}};
 }
 
+function routedKeyAccount(site, key) {
+  const accountId = key.ownerAccountId || key.legacyAccountId;
+  return accountId ? site.accounts.find(account => account.id === accountId && account.enabled) : null;
+}
+
+function routableModels(site, key) {
+  const account = routedKeyAccount(site, key);
+  return key.models.length ? key.models : account?.models || [];
+}
+
+function routeBase(site) {
+  const base = site.modelsBase.endsWith('/models') ? site.modelsBase.slice(0, -7) : site.modelsBase;
+  return base.startsWith('https://') && base.endsWith('/v1') ? base : '';
+}
+
+function routeEligible(site, key, now = Date.now()) {
+  return site.enabled && !!routeBase(site) && key.enabled && key.routed && !key.invalid && !key.missingSecret &&
+    key.cooldownUntil <= now && (!key.ownerAccountId && !key.legacyAccountId || !!routedKeyAccount(site,key)) && routableModels(site,key).length > 0;
+}
+
+function configuredRoutes(state, now = Date.now(), respectDefault = true) {
+  const sites = respectDefault && state.settings.defaultSiteId ? state.sites.filter(site => site.id === state.settings.defaultSiteId) : state.sites;
+  return sites.flatMap(site => site.modelKeys.filter(key => routeEligible(site,key,now)).map(key => ({
+    site, key, siteId:site.id, siteName:site.name, models:routableModels(site,key)
+  })));
+}
+
+function resolvedRoutes(state, now = Date.now(), respectDefault = true) {
+  return namespaceModelRoutes(configuredRoutes(state,now,respectDefault)).filter(route=>route.models.length>0);
+}
+
 function keyPoolSummary(state) {
   const now = Date.now();
   const day = today();
-  const sites = state.settings.defaultSiteId ? state.sites.filter(site => site.id === state.settings.defaultSiteId) : state.sites;
-  const keys = sites.flatMap(site => (site.modelKeys || []).map(key => ({ ...key, siteId: site.id, siteName: site.name })));
-  const active = keys.filter(key => key.enabled && key.routed && !key.invalid && !key.missingSecret && key.cooldownUntil <= now);
-  const cooling = keys.filter(key => key.enabled && key.routed && !key.invalid && !key.missingSecret && key.cooldownUntil > now);
+  const sites = state.sites;
+  const keys = sites.flatMap(site => (site.modelKeys || []).map(key => ({ ...key, siteId: site.id, siteName: site.name, siteEnabled:site.enabled, site, models:routableModels(site,key) })));
+  const routable = resolvedRoutes(state,now,false);
+  const activeRoutes = resolvedRoutes(state,now);
+  const routesByKey = new Map(routable.map(route=>[`${route.siteId}:${route.key.id}`,route]));
   const invalid = keys.filter(key => key.invalid);
-  const bySite = keys.map(key => ({ siteId: key.siteId, siteName: key.siteName, label: key.label, keyId: key.id,
-    status: key.missingSecret ? 'missing-secret' : key.invalid ? 'invalid' : key.cooldownUntil > now ? 'cooling' : key.enabled && key.routed ? 'active' : 'disabled',
-    models: key.models?.length || 0, lastLatencyMs: key.stats?.lastLatencyMs, lastErrorType: key.stats?.lastErrorType || '' }));
-  const todayStats = keys.reduce((sum, key) => {
-    const bucket = key.modelKeyHealth?.daily?.[day] || { success: 0, failed: 0, requests: 0, totalTokens: 0 };
-    return { success: sum.success + (bucket.success||0), failed: sum.failed + (bucket.failed||0), requests: sum.requests + (bucket.requests||0), totalTokens: sum.totalTokens + (bucket.totalTokens||0) };
-  }, { success: 0, failed: 0, requests: 0, totalTokens: 0 });
-  return { active: active.length, cooling: cooling.length, invalid: invalid.length, total: keys.length, bySite, todayStats };
+  const bySite = keys.map(key => {
+    const route=routesByKey.get(`${key.siteId}:${key.id}`);
+    const accountId=key.ownerAccountId||key.legacyAccountId;
+    const ownerUnavailable=accountId&&!key.site.accounts.some(account=>account.id===accountId&&account.enabled);
+    const status=key.missingSecret?'missing-secret':key.invalid?'invalid':!key.siteEnabled||ownerUnavailable||!key.enabled||!key.routed?'disabled':key.cooldownUntil>now?'cooling':route?'configured':'disabled';
+    return { siteId:key.siteId,siteName:key.siteName,label:key.label,keyId:key.id,status,
+      models:route?.models||[],modelCount:route?.models.length||0,lastLatencyMs:key.stats?.lastLatencyMs,lastErrorType:key.stats?.lastErrorType||'' };
+  });
+  const scopedSiteIds=new Set(state.settings.defaultSiteId?[state.settings.defaultSiteId]:sites.map(site=>site.id));
+  const cooling=bySite.filter(key=>key.status==='cooling'&&scopedSiteIds.has(key.siteId));
+  const invalidCount=bySite.filter(key=>key.status==='invalid'&&scopedSiteIds.has(key.siteId)).length;
+  const todayStats = sites.filter(site=>scopedSiteIds.has(site.id)).reduce((sum,site) => {
+    const bucket = site.modelKeyHealth?.daily?.[day] || {};
+    return { success: sum.success + (bucket.success||0), failed: sum.failed + (bucket.failed||0), requests: sum.requests + (bucket.requests||0),
+      reportedUsage:sum.reportedUsage+(bucket.reportedUsage||0), totalTokens: sum.totalTokens + (bucket.totalTokens||0), inputTokens:sum.inputTokens+(bucket.inputTokens||0), outputTokens:sum.outputTokens+(bucket.outputTokens||0) };
+  }, { success: 0, failed: 0, requests: 0, reportedUsage:0, totalTokens: 0, inputTokens:0, outputTokens:0 });
+  return { active: activeRoutes.length, cooling: cooling.length, invalid: invalidCount, total: keys.filter(key=>scopedSiteIds.has(key.siteId)).length, bySite, todayStats };
+}
+
+function applyKeyResult(state, route, result, now = Date.now(), day = today()) {
+  if (!route?.siteId || !route?.keyId || !route?.secretRef || result?.classification?.kind === 'aborted') return false;
+  const site = state.sites.find(site => site.id === route.siteId);
+  if (!site) return false;
+  const key = site.modelKeys.find(key => key.id === route.keyId);
+  if (!key || key.secretRef !== route.secretRef) return false;
+  const classification = result.classification || { kind: result.ok ? 'ok' : 'nonretryable', invalid: false };
+  if (result.ok) {
+    key.stats.success = (key.stats.success || 0) + 1;
+    key.stats.lastLatencyMs = Number.isFinite(result.latencyMs) ? result.latencyMs : key.stats.lastLatencyMs;
+    key.stats.lastUsedAt = now;
+    if (result.usage) {
+      const inc = (field, value) => { if (Number.isFinite(value)) key.stats[field] = (key.stats[field] || 0) + value; };
+      inc('inputTokens', result.usage.inputTokens);
+      inc('outputTokens', result.usage.outputTokens);
+      inc('totalTokens', result.usage.totalTokens);
+    }
+    if (key.failureCount > 0) { key.failureCount = 0; key.cooldownUntil = 0; }
+  } else {
+    key.stats.failed = (key.stats.failed || 0) + 1;
+    key.stats.lastErrorType = classification.kind;
+    key.stats.lastUsedAt = now;
+    if (classification.invalid) { key.invalid = true; key.disabledReason = 'upstream 401'; key.cooldownUntil = 0; key.failureCount = (key.failureCount || 0) + 1; }
+    else if (classification.cooldownUntil) { key.cooldownUntil = classification.cooldownUntil; key.failureCount = (key.failureCount || 0) + 1; }
+  }
+  site.modelKeyHealth = { daily: site.modelKeyHealth?.daily || {} };
+  const bucket = site.modelKeyHealth.daily[day] || { success: 0, failed: 0, requests: 0, reportedUsage:0, inputTokens:0, outputTokens:0, totalTokens: 0 };
+  bucket.requests = (bucket.requests || 0) + 1;
+  if (result.ok) bucket.success = (bucket.success || 0) + 1; else bucket.failed = (bucket.failed || 0) + 1;
+  if(result.ok&&result.usage){
+    for(const field of ['inputTokens','outputTokens','totalTokens'])if(Number.isSafeInteger(result.usage[field])&&result.usage[field]>=0)bucket[field]=(bucket[field]||0)+result.usage[field];
+    if(['inputTokens','outputTokens','totalTokens'].some(field=>Number.isSafeInteger(result.usage[field])&&result.usage[field]>=0))bucket.reportedUsage=(bucket.reportedUsage||0)+1;
+  }
+  site.modelKeyHealth.daily[day] = bucket;
+  return true;
 }
 
 function publicState(state) {
@@ -1050,7 +1158,7 @@ async function refreshAccounts(options = {}) {
       try { output.push({ site: site.name, account: account.name, status: 'ok', ...(await refreshOne(site, account)) }); }
       catch (error) {
         const message = safeError(error);
-        await setAccountError(site.id, account.id, message);
+        await setAccountError(site.id, account.id, message).catch(() => {});
         output.push({ site: site.name, account: account.name, status: 'error', message });
       }
     }
@@ -1080,7 +1188,7 @@ async function fetchModels(options = {}) {
         const latencyMs = Date.now() - start;
         await withState(next => {
           const target = next.sites.find(item=>item.id===site.id)?.modelKeys.find(item=>item.id===keyInfo.id);
-          if (!target) throw new Error('模型 Key 已更改，请重新拉取');
+          if (!target || target.secretRef !== keyInfo.secretRef) throw new Error('模型 Key 已更改，请重新拉取');
           Object.assign(target, {models:names, stats:{...target.stats,lastLatencyMs:latencyMs}, cooldownUntil:0, invalid:false, missingSecret:false, disabledReason:''});
         });
         output.push({ site: site.name, account: keyInfo.label, keyId:keyInfo.id, status: 'ok', models: names });
@@ -1158,7 +1266,7 @@ async function testModel(options = {}) {
   await withState(next => {
     if (keyInfo) {
       const target = findSite(next,site.id).modelKeys.find(key => key.id === keyInfo.id);
-      if (!target) throw new Error('模型 Key 已更改，请重新测试');
+      if (!target || target.secretRef !== keyInfo.secretRef) throw new Error('模型 Key 已更改，请重新测试');
       target.stats = {...target.stats,lastLatencyMs:elapsedMs,lastErrorType:''};
       target.invalid = false;
       target.cooldownUntil = 0;
@@ -1197,14 +1305,16 @@ async function scheduleTick() {
   const now = new Date();
   const [hour, minute] = state.settings.dailyTime.split(':').map(Number);
   const failedToday = state.settings.lastRunDate === today() && state.settings.lastRunStatus === 'failed';
+  const staleRun = state.settings.lastRunDate === today() && state.settings.lastRunStatus === 'running' && Date.now() - state.settings.lastRunAt >= 10 * 60 * 1000;
   if (now.getHours() * 60 + now.getMinutes() < hour * 60 + minute ||
-      (state.settings.lastRunDate === today() && state.settings.lastRunStatus !== 'failed') ||
+      (state.settings.lastRunDate === today() && state.settings.lastRunStatus !== 'failed' && !staleRun) ||
       (failedToday && Date.now() - state.settings.lastRunAt < 10 * 60 * 1000)) return;
   const reservation = await locked('__state__', async () => {
     const latest = await readState();
     const failedToday = latest.settings.lastRunDate === today() && latest.settings.lastRunStatus === 'failed';
+    const staleRun = latest.settings.lastRunDate === today() && latest.settings.lastRunStatus === 'running' && Date.now() - latest.settings.lastRunAt >= 10 * 60 * 1000;
     if (!latest.settings.autoCheckin || checkinProgress ||
-        (latest.settings.lastRunDate === today() && latest.settings.lastRunStatus !== 'failed') ||
+        (latest.settings.lastRunDate === today() && latest.settings.lastRunStatus !== 'failed' && !staleRun) ||
         (failedToday && Date.now() - latest.settings.lastRunAt < 10 * 60 * 1000)) return false;
     latest.settings.lastRunDate = today();
     latest.settings.lastRunAt = Date.now();
@@ -1233,6 +1343,10 @@ function startScheduler() {
 
 async function saveModelKey(params) {
   const siteId=text(params.siteId,'站点',80);
+  return locked('site:'+siteId,async()=>saveModelKeyUnlocked(params,siteId));
+}
+
+async function saveModelKeyUnlocked(params,siteId) {
   const input=params.modelKey;
   if(!isRecord(input))throw new Error('模型 Key 配置无效');
   const id=typeof input.id==='string'&&input.id?input.id:randomId();
@@ -1242,25 +1356,27 @@ async function saveModelKey(params) {
   if(!raw&&!existing)throw new Error('请填写模型 API Key');
   if(raw)validateCredential(raw);
   if(existing?.legacy)throw new Error('旧账号模型 Key 请在账号设置中更新，避免中断旧配置');
-  const secretRef=existing?.secretRef||`m${crypto.createHash('sha256').update(`${siteId}\0${id}`).digest('hex').slice(0,32)}`;
+  const nextSecretRef=raw?`m${randomId()}`:existing?.secretRef;
   let staged=false;
   try{
-    if(raw){await saveCredential(secretRef,raw);staged=true;}
+    if(raw){await saveCredential(nextSecretRef,raw);staged=true;}
     const result=await withState(state=>{
       const site=findSite(state,siteId);
       if(site.modelKeys.some(item=>item.id!==id&&item.label===input.label&&input.label))throw new Error('该站点已存在同名模型 Key');
-      const key=keyPool.normalizeSiteKeys({...site,modelKeys:site.modelKeys.filter(item=>item.id!==id).concat([{...existing,...input,id,secretRef,legacy:false,routed:true,enabled:input.enabled!==false,models:Array.isArray(input.models)?input.models:existing?.models||[],...(raw?{invalid:false,missingSecret:false,disabledReason:'',cooldownUntil:0,failureCount:0,lastFailureAt:0,lastFailureStatus:0,stats:{...(existing?.stats||{}),lastErrorType:''}}:{})}])},site.accounts).find(item=>item.id===id);
+      const key=keyPool.normalizeSiteKeys({...site,modelKeys:site.modelKeys.filter(item=>item.id!==id).concat([{...existing,...input,id,secretRef:nextSecretRef,legacy:false,routed:true,enabled:input.enabled!==false,models:Array.isArray(input.models)?input.models:existing?.models||[],...(raw?{invalid:false,missingSecret:false,disabledReason:'',cooldownUntil:0,failureCount:0,lastFailureAt:0,lastFailureStatus:0,stats:{...(existing?.stats||{}),lastErrorType:''}}:{})}])},site.accounts).find(item=>item.id===id);
       if(!key)throw new Error('模型 Key 无法保存');
       site.modelKeys=site.modelKeys.filter(item=>item.id!==id).concat([key]);
       return uiPublicState(state);
     });
+    if(staged&&existing?.secretRef)await deleteUnreferencedCredential(existing.secretRef).catch(error=>hostCall('host.log',{level:'warn',tag:'checkin-gateway',message:`旧模型 Key 密钥清理失败：${safeError(error)}`} ).catch(()=>{}));
     await syncProviderOrLog();
     return result;
-  }catch(error){if(staged&&!existing)await deleteCredential(secretRef).catch(()=>{});throw error;}
+  }catch(error){if(staged)await deleteCredential(nextSecretRef).catch(()=>{});throw error;}
 }
 
 async function deleteModelKey(params) {
   const siteId=text(params.siteId,'站点',80), id=text(params.keyId,'Key',80);
+  return locked('site:'+siteId,async()=>{
   const removed=await withState(state=>{
     const site=findSite(state,siteId), key=site.modelKeys.find(item=>item.id===id);
     if(!key)throw new Error('找不到模型 Key');
@@ -1268,16 +1384,17 @@ async function deleteModelKey(params) {
     site.modelKeys=site.modelKeys.filter(item=>item.id!==id);
     return {public:uiPublicState(state),secretRef:key.secretRef};
   });
-  if(removed.secretRef)await deleteCredential(removed.secretRef).catch(()=>{});
+  if(removed.secretRef)await deleteUnreferencedCredential(removed.secretRef).catch(error=>hostCall('host.log',{level:'warn',tag:'checkin-gateway',message:`模型 Key 密钥清理失败：${safeError(error)}`} ).catch(()=>{}));
   await syncProviderOrLog();
   return removed.public;
+  });
 }
 
 async function updateSiteOptions(params) {
   const siteId = text(params.siteId, '站点', 80);
   const options = params.options;
   if (!isRecord(options)) throw new Error('站点选项无效');
-  return withState(state => {
+  return locked('site:'+siteId,()=>withState(state => {
     const site = findSite(state, siteId);
     const patch = {};
     for (const key of ['upstreamProtocol','clientProfile','allowCrossProviderFallback','retryServerErrors','keyStrategy','contextPolicy','turnGuard']) {
@@ -1293,19 +1410,18 @@ async function updateSiteOptions(params) {
     site.turnGuard = normalizeTurnGuard(site.turnGuard);
     site.modelKeys = keyPool.normalizeSiteKeys(site, site.accounts).filter(key=>key.legacyAccountId?site.accounts.some(account=>account.id===key.legacyAccountId&&(account.modelKeySaved||account.useLoginTokenForModels&&account.credentialSaved)):true);
     return uiPublicState(state);
-  });
+  }));
 }
 
 async function saveSite(params) {
   const input = params.site;
   if (!isRecord(input)) throw new Error('站点配置无效');
-  const id = input.id;
-  let siteId = id;
-  if (!siteId) siteId = randomId();
+  const siteId = input.id || randomId();
+  return locked('site:'+siteId,async()=>{
   const result = await withState(state => {
     const existing = state.sites.find(item => item.id === siteId);
     const merged = normalizeSite({ ...existing, ...input, accounts:existing?.accounts || [], id: siteId, createdAt: existing?.createdAt || Date.now() });
-    if (existing?.accounts.length && existing.baseUrl !== merged.baseUrl) throw new Error('已有账号的站点不能更换基址，请另建站点');
+    if (existing && (existing.accounts.length || existing.modelKeys.length) && existing.baseUrl !== merged.baseUrl) throw new Error('已有账号或模型 Key 的站点不能更换基址，请另建站点');
     if (existing && merged.modelsBase !== existing.modelsBase) {
       for (const account of merged.accounts) Object.assign(account, { models: [], catalogLatencyMs: null, generationLatencyMs: null, latencyMs: null, routed: false });
     }
@@ -1317,10 +1433,12 @@ async function saveSite(params) {
   });
   await syncProviderOrLog();
   return result;
+  });
 }
 
 async function removeSite(params) {
   const siteId = text(params.siteId, '站点', 80);
+  return locked('site:'+siteId,async()=>{
   if ([...startedCheckins.keys()].some(key => key.startsWith(`${siteId}:`))) throw new Error('该站点有签到任务正在进行，请完成后再删除');
   const removed = await withState(state => {
     const site = findSite(state, siteId);
@@ -1330,9 +1448,13 @@ async function removeSite(params) {
     if (state.settings.defaultSiteId === site.id) state.settings.defaultSiteId = '';
     return {public:uiPublicState(state), site, accounts};
   });
-  for (const account of removed.accounts) await forgetAccount(removed.site, account).catch(() => {});
+  const refs=new Set(removed.accounts.flatMap(account=>[account.credentialSaved?vaultId(removed.site,account):'',account.modelKeySaved?vaultId(removed.site,account)+'.models':'']).filter(Boolean));
+  for(const key of removed.site.modelKeys||[])if(!key.legacy&&key.secretRef)refs.add(key.secretRef);
+  const cleanup=[];
+  for(const ref of refs)try{await deleteUnreferencedCredential(ref);}catch(error){cleanup.push(safeError(error));}
   await syncProviderOrLog();
-  return removed.public;
+  return cleanup.length?{...removed.public,warning:`站点已删除，但 ${cleanup.length} 个旧密钥未能清理：${cleanup[0]}`} : removed.public;
+  });
 }
 
 function loginStamp(site, accountId) {
@@ -1435,14 +1557,16 @@ async function saveLogin(params) {
 }
 
 async function saveAccount(params, loginImport = null) {
-  const accountId = typeof params.account?.id === 'string' ? params.account.id : '';
-  if (!accountId) return saveAccountUnlocked(params, loginImport);
   const siteId = text(params.siteId, '站点', 80);
-  const lockKey = `${siteId}:${accountId}`;
-  if (startedCheckins.has(lockKey)) throw new Error('该账号有签到任务正在进行，请完成后再编辑');
-  return locked(lockKey, async () => {
+  const accountId = typeof params.account?.id === 'string' ? params.account.id : '';
+  return locked('site:'+siteId,async()=>{
+    if (!accountId) return saveAccountUnlocked(params, loginImport);
+    const lockKey = `${siteId}:${accountId}`;
     if (startedCheckins.has(lockKey)) throw new Error('该账号有签到任务正在进行，请完成后再编辑');
-    return saveAccountUnlocked(params, loginImport);
+    return locked(lockKey, async () => {
+      if (startedCheckins.has(lockKey)) throw new Error('该账号有签到任务正在进行，请完成后再编辑');
+      return saveAccountUnlocked(params, loginImport);
+    });
   });
 }
 
@@ -1552,8 +1676,8 @@ async function saveAccountUnlocked(params, loginImport = null) {
     throw error;
   }
   if (replaceVault && oldVault) {
-    if (oldCredentialSaved) await deleteCredential(oldVault).catch(() => {});
-    if (oldModelKeySaved) await deleteCredential(oldVault + '.models').catch(() => {});
+    if (oldCredentialSaved) await deleteUnreferencedCredential(oldVault).catch(error=>hostCall('host.log',{level:'warn',tag:'checkin-gateway',message:`旧账号凭据清理失败：${safeError(error)}`} ).catch(()=>{}));
+    if (oldModelKeySaved) await deleteUnreferencedCredential(oldVault + '.models').catch(error=>hostCall('host.log',{level:'warn',tag:'checkin-gateway',message:`旧模型凭据清理失败：${safeError(error)}`} ).catch(()=>{}));
   }
   await syncProviderOrLog();
   return result;
@@ -1561,24 +1685,26 @@ async function saveAccountUnlocked(params, loginImport = null) {
 
 async function forgetAccount(site, account) {
   const id = vaultId(site, account);
-  if (account.credentialSaved) await deleteCredential(id);
-  if (account.modelKeySaved) await deleteCredential(id + '.models');
+  if (account.credentialSaved) await deleteUnreferencedCredential(id);
+  if (account.modelKeySaved) await deleteUnreferencedCredential(id + '.models');
 }
 
 async function removeAccount(params) {
   const siteId = text(params.siteId, '站点', 80);
   const accountId = text(params.accountId, '账号', 80);
-  if (startedCheckins.has(`${siteId}:${accountId}`)) throw new Error('该账号有签到任务正在进行，请完成后再删除');
-  const removed = await withState(state => {
-    const site = findSite(state, siteId);
-    const account = findAccount(state, siteId, accountId);
-    site.accounts = site.accounts.filter(item => item.id !== accountId);
-    state.ledger = state.ledger.filter(entry => entry.accountId !== accountId || entry.siteId !== siteId);
-    return {public:publicState(state), site, account};
-  });
-  await forgetAccount(removed.site, removed.account).catch(() => {});
-  await syncProviderOrLog();
-  return removed.public;
+  return locked('site:'+siteId,()=>locked(`${siteId}:${accountId}`,async()=>{
+    if (startedCheckins.has(`${siteId}:${accountId}`)) throw new Error('该账号有签到任务正在进行，请完成后再删除');
+    const removed = await withState(state => {
+      const site = findSite(state, siteId);
+      const account = findAccount(state, siteId, accountId);
+      site.accounts = site.accounts.filter(item => item.id !== accountId);
+      state.ledger = state.ledger.filter(entry => entry.accountId !== accountId || entry.siteId !== siteId);
+      return {public:publicState(state), site, account};
+    });
+    await forgetAccount(removed.site, removed.account).catch(error=>hostCall('host.log',{level:'warn',tag:'checkin-gateway',message:`账号密钥清理失败：${safeError(error)}`} ).catch(()=>{}));
+    await syncProviderOrLog();
+    return removed.public;
+  }));
 }
 
 function encryptBackup(clearText, passphrase) {
@@ -1721,7 +1847,7 @@ function parseBackup(params) {
   }
   if (!isRecord(incoming) || incoming.format !== 'checkin-gateway-backup' || incoming.version !== 1) throw new Error('不支持此备份格式');
   const next = validateState(incoming.state);
-  next.settings.autoStart = next.settings.autoCheckin = false;
+  next.settings.autoStart = next.settings.autoCheckin = next.settings.overlayEnabled = false;
   if (incoming.credentials) {
     const clear = decryptBackup(incoming.credentials, params.passphrase || '');
     ({credentials, modelKeyCredentials} = splitBackupSecrets(JSON.parse(clear)));
@@ -1732,7 +1858,7 @@ function parseBackup(params) {
 
 async function importBackup(params) {
   const {next, credentials, modelKeyCredentials} = parseBackup(params);
-  return locked('__gateway__', () => locked('__state__', async () => {
+  return locked('__overlay__',()=>locked('__gateway__', () => locked('__state__', async () => {
     if (startedCheckins.size || relay?.status().running) throw new Error('请先停止网关并等待签到完成');
     let previous = null;
     try { previous = await readState(); }
@@ -1787,11 +1913,12 @@ async function importBackup(params) {
     if (previous) {
       for (const site of previous.sites) {
         for (const account of site.accounts) await forgetAccount(site, account).catch(() => {});
-        for (const key of site.modelKeys || []) if (!key.legacy && key.secretRef) await deleteCredential(key.secretRef).catch(() => {});
+        for (const key of site.modelKeys || []) if (!key.legacy && key.secretRef) await deleteUnreferencedCredential(key.secretRef).catch(() => {});
       }
     }
+    await hostCall('host.overlay.close',{surface:'pocket'}).catch(()=>{});
     return uiPublicState(next);
-  }));
+  })));
 }
 
 const toolHandlers = {
@@ -1817,10 +1944,9 @@ const toolHandlers = {
   'tools.gateway': async params => {
     if (!['status','start','stop'].includes(params.action)) throw new Error('AI 工具仅支持 status、start、stop；密钥复制、重置和网关设置只能在管理页面执行');
     const state = await gateway(params);
-    const sites = state.settings.defaultSiteId ? state.sites.filter(site => site.id === state.settings.defaultSiteId) : state.sites;
-    const eligible = sites.flatMap(site => site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&!key.missingSecret).map(key=>({siteId:site.id,siteName:site.name,models:key.models})));
+    const eligible = await routes();
     return {gateway:state.gateway, routes:eligible.length,
-      models:new Set(namespaceModelRoutes(eligible).flatMap(route=>route.models)).size};
+      models:new Set(eligible.flatMap(route=>route.models)).size};
   }
 };
 
@@ -1858,27 +1984,21 @@ function namespaceModelRoutes(routes) {
 async function routes() {
   const state = await readState();
   const list = [];
-  for (const site of state.sites) {
-    if (state.settings.defaultSiteId && site.id !== state.settings.defaultSiteId) continue;
-    if (!site.enabled) continue;
-    const base = site.modelsBase.endsWith('/models') ? site.modelsBase.slice(0, -7) : site.modelsBase;
-    if (!base.startsWith('https://') || !base.endsWith('/v1')) continue;
-    for (const keyInfo of site.modelKeys.filter(key=>key.enabled&&key.routed&&!key.invalid&&!key.missingSecret&&key.cooldownUntil<=Date.now()&&(!key.ownerAccountId||site.accounts.some(account=>account.id===key.ownerAccountId&&account.enabled)))) {
-      try {
+  for (const {site,key:keyInfo,models,modelMap} of resolvedRoutes(state)) {
+    try {
+        const base = routeBase(site);
         const key = await loadKeyCredential(site,keyInfo);
-        const targetAccount=site.accounts.find(account=>account.id===keyInfo.ownerAccountId||account.id===keyInfo.legacyAccountId);
         list.push({siteId:site.id,providerId:site.id,accountId:keyInfo.ownerAccountId||keyInfo.legacyAccountId||keyInfo.id,siteName:site.name,accountName:keyInfo.label||site.name,
-          keyId:keyInfo.id,keyLabel:keyInfo.label,base,key,models:keyInfo.models.length?keyInfo.models:targetAccount?.models||[],
+          keyId:keyInfo.id,keyLabel:keyInfo.label,secretRef:keyInfo.secretRef,base,key,models,
           generationLatencyMs:keyInfo.stats.lastLatencyMs,latencyMs:keyInfo.stats.lastLatencyMs??Infinity,protocol:keyInfo.protocol||site.upstreamProtocol,
           clientProfile:keyInfo.clientProfile||site.clientProfile,
           strategy:state.settings.strategy !== 'inherit' ? state.settings.strategy : (keyInfo.strategy || site.keyStrategy || 'order'),
           weight:keyInfo.weight,priority:keyInfo.priority,
           cooldownUntil:keyInfo.cooldownUntil,forceBearer:keyInfo.credentialType==='login-token',contextPolicy:site.contextPolicy,turnGuard:site.turnGuard,
-          retryServerErrors:site.retryServerErrors,allowCrossProviderFallback:site.allowCrossProviderFallback});
-      } catch { /* Skip missing secrets. */ }
-    }
+          retryServerErrors:site.retryServerErrors,allowCrossProviderFallback:site.allowCrossProviderFallback,modelMap});
+    } catch { /* Skip missing secrets. */ }
   }
-  return namespaceModelRoutes(list);
+  return list;
 }
 
 async function gateway(params) {
@@ -1890,6 +2010,8 @@ async function gateway(params) {
       return uiPublicState(saved);
     }
     if (params.action === 'stop') {
+      const active=relay?.status().active||0;
+      if(active&&params.forceStop!==true&&params.confirmedActive!==active)throw new Error(`网关现在有 ${active} 个进行中请求，请刷新状态并确认停止。`);
       await relay?.stop();
       relay = undefined;
       await setProviderKey('');
@@ -1937,44 +2059,14 @@ async function gateway(params) {
           onModelResult: async (model, elapsedMs, succeeded, route) => {
             if (!succeeded || !route?.siteId || !route?.accountId) return;
             await withState(state => {
-              const account = findAccount(state, route.siteId, route.accountId);
+              const account=state.sites.find(site=>site.id===route.siteId)?.accounts.find(account=>account.id===route.accountId);
               if (account) { account.generationLatencyMs = elapsedMs; account.latencyMs = elapsedMs; }
             });
           },
           onKeyResult: async (route, result) => {
-            if (!route?.siteId || !route?.keyId) return;
-            const now = Date.now();
-            const day = today();
-            await withState(state => {
-              const site = state.sites.find(site => site.id === route.siteId);
-              if (!site) return;
-              const key = site.modelKeys.find(key => key.id === route.keyId);
-              if (!key) return;
-              const classification = result.classification || { kind: result.ok ? 'ok' : 'nonretryable', invalid: false };
-              if (result.ok) {
-                key.stats.success = (key.stats.success || 0) + 1;
-                key.stats.lastLatencyMs = Number.isFinite(result.latencyMs) ? result.latencyMs : key.stats.lastLatencyMs;
-                key.stats.lastUsedAt = now;
-                if (result.usage) {
-                  const inc = (field, value) => { if (Number.isFinite(value)) key.stats[field] = (key.stats[field] || 0) + value; };
-                  inc('inputTokens', result.usage.inputTokens);
-                  inc('outputTokens', result.usage.outputTokens);
-                  inc('totalTokens', result.usage.totalTokens);
-                }
-                if (key.failureCount > 0) { key.failureCount = 0; key.cooldownUntil = 0; }
-              } else {
-                key.stats.failed = (key.stats.failed || 0) + 1;
-                key.stats.lastErrorType = classification.kind;
-                key.stats.lastUsedAt = now;
-                if (classification.invalid) { key.invalid = true; key.disabledReason = 'upstream 401'; key.cooldownUntil = 0; key.failureCount = (key.failureCount || 0) + 1; }
-                else if (classification.cooldownUntil) { key.cooldownUntil = classification.cooldownUntil; key.failureCount = (key.failureCount || 0) + 1; }
-              }
-              site.modelKeyHealth = { daily: site.modelKeyHealth?.daily || {} };
-              const bucket = site.modelKeyHealth.daily[day] || { success: 0, failed: 0, requests: 0, totalTokens: 0 };
-              bucket.requests = (bucket.requests || 0) + 1;
-              if (result.ok) bucket.success = (bucket.success || 0) + 1; else bucket.failed = (bucket.failed || 0) + 1;
-              site.modelKeyHealth.daily[day] = bucket;
-            });
+            if (!route?.siteId || !route?.keyId || !route?.secretRef || result?.classification?.kind === 'aborted') return;
+            const now = Date.now(), day = today();
+            await withState(state => { applyKeyResult(state, route, result, now, day); });
           }
         });
         await candidate.start(key);
@@ -2024,6 +2116,17 @@ async function syncProviderOrLog() {
   catch (error) { try { await hostCall('host.log', {level:'warn', tag:'checkin-gateway', message:`同步网关 Provider 模型失败：${safeError(error)}`}); } catch {} }
 }
 
+function contextProtectionSummary(state) {
+  const routed = new Set(resolvedRoutes(state).map(route => route.siteId));
+  const sites = state.sites.filter(site => routed.has(site.id));
+  return {
+    scope:state.settings.defaultSiteId ? 'selected' : 'all',
+    routeSites:sites.length,
+    contextSites:sites.filter(site => site.contextPolicy.enabled).length,
+    turnGuardSites:sites.filter(site => site.turnGuard.enabled).length
+  };
+}
+
 async function pocket() {
   const state = await readState();
   const day = today();
@@ -2040,7 +2143,7 @@ async function pocket() {
     balanceUpdatedAt:known.length && known.every(a => a.balanceUpdatedAt > 0) ? Math.min(...known.map(a => a.balanceUpdatedAt)) : null,
     rewardsToday:state.ledger.filter(item => item.date === day).reduce((sum, item) => sum + item.reward, 0),
     busy:startedCheckins.size > 0, checkinProgress:checkinProgress ? {...checkinProgress} : null, ...gateway, keyPool,
-    recent:gateway.recent.slice(0, 8)
+    contextProtection:contextProtectionSummary(state), recent:gateway.recent.slice(0, 8)
   };
 }
 
@@ -2053,13 +2156,54 @@ async function overlayMessage(params) {
   return {};
 }
 
+async function setOverlayEnabled(params) {
+  if (typeof params.enabled !== 'boolean') throw new Error('悬浮窗状态无效');
+  return locked('__overlay__', async () => {
+    if (params.enabled) {
+      const created = await hostCall('host.overlay.create', {surface:'pocket',visibilityPolicy:'always'});
+      if (created?.ok === false) throw new Error('宿主未创建悬浮窗，请检查浮层授权');
+      try {
+        return await withState(state => {
+          state.settings.overlayEnabled = true;
+          return uiPublicState(state);
+        });
+      } catch (error) {
+        await hostCall('host.overlay.close', {surface:'pocket'}).catch(() => {});
+        throw error;
+      }
+    }
+    const closed = await hostCall('host.overlay.close', {surface:'pocket'});
+    if (closed?.ok === false) throw new Error('宿主未关闭悬浮窗，请重试');
+    try {
+      return await withState(state => {
+        state.settings.overlayEnabled = false;
+        return uiPublicState(state);
+      });
+    } catch (error) {
+      await hostCall('host.overlay.create', {surface:'pocket',visibilityPolicy:'always'}).catch(() => {});
+      throw error;
+    }
+  });
+}
+
 const hookHandlers = {
   'overlay.message': overlayMessage,
   'hooks.boot': async () => {
     if (checkinController.signal.aborted) checkinController = new AbortController();
     startScheduler();
-    try { await gateway({action:'boot'}); return {started:true}; }
-    catch (error) { return {logs:[safeError(error)]}; }
+    const logs=[];
+    try { await gateway({action:'boot'}); } catch (error) { logs.push(safeError(error)); }
+    const overlay=await locked('__overlay__',async()=>{
+      try {
+        const state=await readState();
+        if(state.settings.overlayEnabled===true){
+          const created=await hostCall('host.overlay.create',{surface:'pocket',visibilityPolicy:'always'});
+          if(created?.ok===false)throw new Error('宿主未能恢复已启用的悬浮窗，请检查浮层授权');
+        }else await hostCall('host.overlay.close',{surface:'pocket'});
+      }catch(error){logs.push(safeError(error));}
+    });
+    void overlay;
+    return logs.length?{logs}:{started:true};
   },
   'hooks.stop': async () => {
     clearInterval(scheduleTimer); scheduleTimer = null;
@@ -2067,7 +2211,7 @@ const hookHandlers = {
     loginCaptures.clear();
     checkinController.abort();
     await Promise.allSettled([...startedCheckins.values()]);
-    await gateway({action:'stop'});
+    await gateway({action:'stop',forceStop:true});
     return {};
   }
 };
@@ -2084,6 +2228,7 @@ const uiHandlers = {
   },
   'ui.gateway': gateway,
   'ui.pocket': pocket,
+  'ui.overlayToggle': setOverlayEnabled,
   'overlay.message': overlayMessage,
   ...backupHandlers(hostCall, exportBackup, encryptBackup, parseBackup),
   'ui.saveSite': saveSite,
@@ -2125,17 +2270,20 @@ const uiHandlers = {
   'ui.deleteCredential': async params => {
     const siteId = text(params.siteId, '站点', 80);
     const accountId = text(params.accountId, '账号', 80);
-    const target = await withState(state => {
-      const site = findSite(state, siteId);
-      const account = findAccount(state, siteId, accountId);
-      account.credentialSaved = false;
-      account.useLoginTokenForModels = false;
-      account.routed = false;
-      account.checkedDate = '';
-      return {vaultId:vaultId(site, account)};
-    });
-    await deleteCredential(target.vaultId).catch(() => {});
-    return { deleted: true };
+    return locked('site:'+siteId,()=>locked(`${siteId}:${accountId}`,async()=>{
+      if (startedCheckins.has(`${siteId}:${accountId}`)) throw new Error('该账号有签到任务正在进行，请完成后再清除凭据');
+      const target = await withState(state => {
+        const site = findSite(state, siteId);
+        const account = findAccount(state, siteId, accountId);
+        account.credentialSaved = false;
+        account.useLoginTokenForModels = false;
+        account.routed = false;
+        account.checkedDate = '';
+        return {vaultId:vaultId(site, account)};
+      });
+      await deleteUnreferencedCredential(target.vaultId).catch(error=>hostCall('host.log',{level:'warn',tag:'checkin-gateway',message:`签到凭据清理失败：${safeError(error)}`} ).catch(()=>{}));
+      return { deleted: true };
+    }));
   },
   'ui.checkin': params => runCheckins({ ...params, notify: params.notify === true }),
   'ui.checkinProgress': async () => checkinProgress ? {...checkinProgress} : {total:0,completed:0,currentSite:'',currentAccount:'',results:0,stopped:false},
@@ -2173,6 +2321,8 @@ function setHostCallForTests(callback) {
 
 module.exports = {
   DATA_FILE,
+  applyKeyResult,
+  routes,
   PLUGIN_VERSION,
   BUILD_TIME,
   SOURCE_HASH,

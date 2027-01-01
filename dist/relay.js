@@ -54,7 +54,7 @@ function modelIndex(routes, token) {
     if (!base || !validToken(item.key) || token.equals(Buffer.from(item.key)) || !Array.isArray(item.models)) continue;
     const ms = item.latencyMs;
     const route = { base, key: item.key, siteId: item.siteId, providerId: item.providerId || item.siteId,
-      accountId: item.accountId, keyId: item.keyId || '', keyLabel: item.keyLabel || '',
+      accountId: item.accountId, keyId: item.keyId || '', keyLabel: item.keyLabel || '', secretRef: item.secretRef,
       siteName: typeof item.siteName === 'string' ? item.siteName.slice(0, 100) : '',
       accountName: typeof item.accountName === 'string' ? item.accountName.slice(0, 100) : '',
       latencyMs: Number.isFinite(ms) && ms >= 0 ? ms : Infinity,
@@ -113,23 +113,47 @@ function readUsage(usage) {
   if (!usage) return null;
   const inputTokens = tokenCount(usage.input_tokens) ?? tokenCount(usage.prompt_tokens);
   const outputTokens = tokenCount(usage.output_tokens) ?? tokenCount(usage.completion_tokens);
-  const totalTokens = tokenCount(usage.total_tokens) ??
+  const totalTokens = tokenCount(usage.total_tokens);
+  return totalTokens === null && inputTokens === null && outputTokens === null ? null : { totalTokens, inputTokens, outputTokens };
+}
+
+function mergeUsage(current, observed) {
+  if (!observed) return current;
+  const inputTokens = observed.inputTokens ?? current?.inputTokens ?? null;
+  const outputTokens = observed.outputTokens ?? current?.outputTokens ?? null;
+  const totalTokens = observed.totalTokens ??
     (inputTokens !== null && outputTokens !== null ? tokenCount(inputTokens + outputTokens) : null);
-  return totalTokens === null ? null : { totalTokens, inputTokens, outputTokens };
+  return { totalTokens, inputTokens, outputTokens };
 }
 
 const FAILED_EVENTS = new Set(['error', 'response.error', 'response.failed', 'response.incomplete', 'response.cancelled', 'response.canceled']);
 const FAILED_STATES = new Set(['failed', 'error', 'incomplete', 'cancelled', 'canceled']);
 
-function observe(metrics, value) {
+function observe(metrics, value, stream = false) {
   const response = value?.response;
-  if (value?.error || response?.error || FAILED_EVENTS.has(value?.type) ||
+  const choices = Array.isArray(value?.choices) ? value.choices : [];
+  if (value?.error || response?.error || value?.success === false || FAILED_EVENTS.has(value?.type) ||
+      FAILED_STATES.has(value?.stop_reason) || FAILED_STATES.has(value?.delta?.stop_reason) ||
       FAILED_STATES.has(value?.status) || FAILED_STATES.has(response?.status) ||
-      (Array.isArray(value?.choices) && value.choices.some(choice => FAILED_STATES.has(choice?.finish_reason)))) {
+      choices.some(choice => FAILED_STATES.has(choice?.finish_reason))) {
     metrics.failed = true;
   }
-  const usage = readUsage(response?.usage) ?? readUsage(value?.usage);
-  if (usage) metrics.usage = usage;
+  metrics.usage = mergeUsage(metrics.usage, readUsage(response?.usage) ?? readUsage(value?.usage) ?? readUsage(value?.message?.usage));
+  if (!stream) {
+    const status = response?.status ?? value?.status;
+    const complete = metrics.path === '/messages' ? Array.isArray(value?.content) && value.stop_reason !== null
+      : metrics.path === '/responses' ? status === 'completed' || Array.isArray(value?.output) || typeof value?.output_text === 'string'
+      : choices.length && choices.every(choice => choice?.message && choice.finish_reason !== null);
+    if (!complete || status === 'in_progress' || status === 'queued') metrics.failed = true;
+  } else if (metrics.path === '/messages') {
+    if (value?.type === 'message_start') metrics.startedMessage = true;
+    if (value?.type === 'message_stop' && metrics.startedMessage) metrics.completed = true;
+  } else if (metrics.path === '/responses') {
+    if (value?.type === 'response.completed' || response?.status === 'completed') metrics.completed = true;
+  } else if (choices.length) {
+    metrics.hasChoices = true;
+    if (choices.some(choice => choice?.finish_reason)) metrics.completed = true;
+  }
 }
 
 function forwardObserver(type, metrics) {
@@ -143,7 +167,7 @@ function forwardObserver(type, metrics) {
         else text = '';
       },
       end() {
-        if (size > MAX_BYTES) return;
+        if (size > MAX_BYTES) { metrics.failed = true; return; }
         try { observe(metrics, JSON.parse(text + decoder.decode())); }
         catch { metrics.failed = true; }
       }
@@ -151,30 +175,26 @@ function forwardObserver(type, metrics) {
   }
 
   let pending = '', data = '', skip = false, afterCR = false;
-  let progress = false, completed = false;
+  let eventName = '';
   function dispatch() {
     const payload = data.trim();
-    if (payload === '[DONE]') { completed = true; return; }
+    if (payload === '[DONE]') { if (metrics.hasChoices) metrics.completed = true; return; }
     if (!payload) return;
     let value;
-    try { value = JSON.parse(payload); } catch { return; }
-    observe(metrics, value);
-    if (value?.type === 'response.completed' || value?.response?.status === 'completed') completed = true;
-    else if (typeof value?.type === 'string' && value.type.startsWith('response.')) progress = true;
-    if (Array.isArray(value?.choices) && value.choices.length) {
-      progress = true;
-      if (value.choices.some(choice => choice?.finish_reason)) completed = true;
-    }
+    try { value = JSON.parse(payload); } catch { metrics.failed = true; return; }
+    if (eventName && value && typeof value === 'object') value.type ??= eventName;
+    observe(metrics, value, true);
   }
   function line() {
     if (!pending) {
       if (!skip) dispatch();
+      else metrics.failed = true;
+      eventName = '';
       skip = false;
       data = '';
     } else if (pending.startsWith('event:')) {
-      const name = pending.slice(6).trim();
-      if (FAILED_EVENTS.has(name)) metrics.failed = true;
-      if (name === 'response.completed') completed = true;
+      eventName = pending.slice(6).trim();
+      if (FAILED_EVENTS.has(eventName)) metrics.failed = true;
     } else if (!skip && pending.startsWith('data:')) {
       data += pending.slice(5).replace(/^ /, '') + '\n';
     }
@@ -208,7 +228,7 @@ function forwardObserver(type, metrics) {
       feed(decoder.decode());
       if (pending) line();
       line();
-      if (progress && !completed) metrics.failed = true;
+      if (!metrics.completed) metrics.failed = true;
     }
   };
 }
@@ -379,24 +399,36 @@ function outputCalls(response) {
   return calls;
 }
 
+async function readGeneration(upstream, metrics) {
+  const value = await upstream.json();
+  observe(metrics, value);
+  if (metrics.failed) throw new Error('Upstream generation failed');
+  return value;
+}
+
 async function consumeEvents(upstream, onEvent, metrics) {
   const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
   let pending = '';
-  let data = [];
+  let data = [], eventName = '';
   const line = async raw => {
     const value = raw.replace(/\r$/, '');
     if (!value) {
+      const name = eventName;
+      eventName = '';
       if (!data.length) return;
-      const payload = data.join('\n');
+      const payload = data.join('\n').trim();
       data = [];
-      if (payload === '[DONE]') return;
+      if (payload === '[DONE]') { if (metrics.hasChoices) metrics.completed = true; return; }
       let event;
       try { event = JSON.parse(payload); } catch { throw new Error('Invalid upstream event'); }
-      observe(metrics, event);
+      if (name) event.type ??= name;
+      observe(metrics, event, true);
+      if (metrics.failed) throw new Error('Upstream generation failed');
       await onEvent(event);
-    } else if (value.startsWith('event:') && FAILED_EVENTS.has(value.slice(6).trim())) {
-      metrics.failed = true;
+    } else if (value.startsWith('event:')) {
+      eventName = value.slice(6).trim();
+      if (FAILED_EVENTS.has(eventName)) throw new Error('Upstream generation failed');
     } else if (value.startsWith('data:')) data.push(value.slice(5).replace(/^ /, ''));
   };
   try {
@@ -415,6 +447,7 @@ async function consumeEvents(upstream, onEvent, metrics) {
     pending += decoder.decode();
     if (pending) await line(pending);
     await line('');
+    if (!metrics.completed) throw new Error('Upstream ended before completion');
   } catch (error) {
     reader.cancel().catch(() => {});
     throw error;
@@ -445,16 +478,11 @@ async function collectResponses(upstream, metrics) {
     } else if (event.type === 'response.completed') {
       completed = event.response;
       usage = event.response?.usage || null;
-    } else if (event.type === 'response.failed' || event.type === 'error') {
-      throw new Error(event.response?.error?.message || event.error?.message || 'Upstream generation failed');
     }
   };
   if (upstreamType(upstream) === 'application/json') {
-    const value = await upstream.json();
-    observe(metrics, value);
-    if (value?.error || value?.status === 'failed') throw new Error('Upstream generation failed');
-    completed = value;
-    usage = value?.usage || null;
+    completed = await readGeneration(upstream, metrics);
+    usage = completed?.usage || null;
   } else {
     await consumeEvents(upstream, onEvent, metrics);
   }
@@ -542,7 +570,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     return headers;
   }
 
-  async function postUpstream(route, path, body, headers, signal, req) {
+  async function postUpstream(route, path, body, headers, signal, req, input) {
     let outgoingBody = body;
     let outgoingHeaders = headers;
     if (route.turnGuard?.enabled && typeof body === 'string') {
@@ -556,6 +584,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
         }
       }
     }
+    input.beginAttempt(route, path);
     return fetchImpl(route.base + path, { method: 'POST', redirect: 'error', signal, body:outgoingBody, headers:outgoingHeaders });
   }
 
@@ -604,7 +633,6 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
         id, object: 'chat.completion.chunk', created, model, choices: [],
         usage: { prompt_tokens: usage.input_tokens || 0, completion_tokens: usage.output_tokens || 0, total_tokens: usage.total_tokens || 0 }
       });
-      await write('data: [DONE]\n\n');
     };
     const onEvent = async event => {
       if (finished) return;
@@ -624,21 +652,16 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
         if (call) await chunk({ tool_calls: [{ index: call.index, function: { arguments: event.delta || '' } }] });
       } else if (event.type === 'response.completed') {
         await finish(event.response);
-      } else if (event.type === 'response.failed' || event.type === 'error') {
-        throw new Error(event.response?.error?.message || event.error?.message || 'Upstream generation failed');
       }
     };
     try {
       if (upstreamType(upstream) === 'application/json') {
-        const value = await upstream.json();
-        observe(metrics, value);
-        if (value?.error || value?.status === 'failed') throw new Error('Upstream generation failed');
-        await finish(value);
+        await finish(await readGeneration(upstream, metrics));
       } else {
         await consumeEvents(upstream, onEvent, metrics);
         if (!finished) throw new Error('Upstream ended before completion');
       }
-      res.end();
+      res.end('data: [DONE]\n\n');
     } catch (error) {
       metrics.failed = true;
       if (res.destroyed || res.writableEnded) return;
@@ -654,16 +677,10 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const request = anthropicToChatRequest(input.value);
     const trimmed = applyContextPolicy(route, request, 'chat');
     const upstream = await postUpstream(route, '/messages', JSON.stringify(chatToAnthropic(trimmed)),
-      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
+      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req, input);
     if (!usable(upstream)) { const error = upstreamFailure(upstream); await discard(upstream); throw error; }
     if (input.stream) return forward(res, upstream, signal, input.metrics);
-    const value = await upstream.json();
-    observe(input.metrics, value);
-    if (value?.type === 'error' || value?.error) {
-      const error = new Error('Upstream request failed');
-      error.status = 502;
-      throw error;
-    }
+    const value = await readGeneration(upstream, input.metrics);
     const chat = anthropicToChat(value, request.model);
     sendJson(res, 200, chatToAnthropicResponse(chat, request.model));
   }
@@ -691,12 +708,10 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
   async function anthropicInboundChatUpstream(route, req, input, res, signal) {
     const chatRequest = applyContextPolicy(route, anthropicToChatRequest(input.value), 'chat');
     const upstream = await postUpstream(route, '/chat/completions', JSON.stringify(chatRequest),
-      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
+      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req, input);
     if (!usable(upstream)) { const error = upstreamFailure(upstream); await discard(upstream); throw error; }
     if (input.stream) return forwardChatAsAnthropic(upstream, res, signal, input.metrics, chatRequest.model);
-    const value = await upstream.json();
-    observe(input.metrics, value);
-    if (value?.error) { const error = new Error('Upstream request failed'); error.status = 502; throw error; }
+    const value = await readGeneration(upstream, input.metrics);
     sendJson(res, 200, chatToAnthropicResponse(value, chatRequest.model));
   }
 
@@ -708,10 +723,13 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     res.flushHeaders();
     const write = async value => { if (res.destroyed || res.writableEnded) throw new Error('Client disconnected'); if (!res.write(value)) await once(res, 'drain', { signal }); };
     try {
-      await consumeEvents(upstream, async event => { const out = transformer.handle(event); if (out) await write(out); }, metrics);
-      const final = transformer.finish();
-      if (final) await write(final);
-      res.end();
+      let final;
+      await consumeEvents(upstream, async event => {
+        const out = transformer.handle(event);
+        if (transformer.state.stopped) final = out;
+        else if (out) await write(out);
+      }, metrics);
+      res.end(final);
     } catch (error) {
       metrics.failed = true;
       if (res.destroyed || res.writableEnded) return;
@@ -724,12 +742,10 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const chatRequest = applyContextPolicy(route, input.value, 'chat');
     const anthropicRequest = chatToAnthropic(chatRequest);
     const upstream = await postUpstream(route, '/messages', JSON.stringify(anthropicRequest),
-      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
+      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req, input);
     if (!usable(upstream)) { const error = upstreamFailure(upstream); await discard(upstream); throw error; }
     if (input.stream) return forwardAnthropicAsChat(upstream, res, signal, input.metrics);
-    const value = await upstream.json();
-    observe(input.metrics, value);
-    if (value?.type === 'error' || value?.error) { const error = new Error('Upstream request failed'); error.status = 502; throw error; }
+    const value = await readGeneration(upstream, input.metrics);
     sendJson(res, 200, anthropicToChat(value, chatRequest.model));
   }
 
@@ -748,12 +764,12 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
       await consumeEvents(upstream, async event => {
         if (event.type === 'message_start') { await startedEvent(); return; }
         if (event.type === 'content_block_delta') {
-          if (event.delta?.type === 'text' && event.delta.text) { await startedEvent(); text += event.delta.text; await frame({ type: 'response.output_text.delta', item_id: id, output_index: 0, delta: event.delta.text }); }
+          if (event.delta?.type === 'text_delta' && event.delta.text) { await startedEvent(); text += event.delta.text; await frame({ type: 'response.output_text.delta', item_id: id, output_index: 0, delta: event.delta.text }); }
           else if (event.delta?.type === 'input_json_delta') { await startedEvent(); const index = nextCall++; calls[index] = calls[index] || { id: 'call_' + index, name: '', arguments: '' }; calls[index].arguments += event.delta.partial_json || ''; await frame({ type: 'response.function_call_arguments.delta', item_id: calls[index].id, output_index: index + 1, delta: event.delta.partial_json || '' }); }
         } else if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') { await startedEvent(); calls[nextCall++] = { id: event.content_block.id, name: event.content_block.name, arguments: '' }; await frame({ type: 'response.output_item.added', output_index: nextCall, item: { type: 'function_call', id: event.content_block.id, call_id: event.content_block.id, name: event.content_block.name, arguments: '', status: 'in_progress' } }); }
-        else if (event.type === 'message_delta') { await startedEvent(); await frame({ type: 'response.completed', response: { id, object: 'response', created_at: created, status: 'completed', output: [], output_text: text, usage: event.usage } }); }
       }, metrics);
-      await frame({ type: 'response.completed', response: { id, object: 'response', created_at: created, status: 'completed', output: [], output_text: text, usage: { input_tokens: 0, output_tokens: 0 } } });
+      const { usage } = metrics;
+      await frame({ type: 'response.completed', response: { id, object: 'response', created_at: created, status: 'completed', output: [], output_text: text, usage: { input_tokens: usage?.inputTokens ?? 0, output_tokens: usage?.outputTokens ?? 0, total_tokens: usage?.totalTokens ?? 0 } } });
       res.end();
     } catch (error) {
       metrics.failed = true;
@@ -767,19 +783,17 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const chatRequest = applyContextPolicy(route, responsesToChatRequest(input.value), 'chat');
     const anthropicRequest = chatToAnthropic(chatRequest);
     const upstream = await postUpstream(route, '/messages', JSON.stringify(anthropicRequest),
-      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
+      headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req, input);
     if (!usable(upstream)) { const error = upstreamFailure(upstream); await discard(upstream); throw error; }
     if (input.stream) return forwardAnthropicAsResponses(upstream, res, signal, input.metrics);
-    const value = await upstream.json();
-    observe(input.metrics, value);
-    if (value?.type === 'error' || value?.error) { const error = new Error('Upstream request failed'); error.status = 502; throw error; }
+    const value = await readGeneration(upstream, input.metrics);
     const chat = anthropicToChat(value, chatRequest.model);
     sendJson(res, 200, chatToResponsesResponse(chat, chatRequest.model));
   }
 
   async function codexChat(route, req, input, res, signal) {
     const payload = chatToResponses(input.value);
-    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal, req);
+    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal, req, input);
     if (!usable(upstream)) {
       const error = upstreamFailure(upstream);
       await discard(upstream);
@@ -797,7 +811,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
       throw error;
     }
     const payload = { ...input.value, stream: true, store: false };
-    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal, req);
+    const upstream = await postUpstream(route, '/responses', JSON.stringify(payload), headersFor(req, route, 'text/event-stream', true), signal, req, input);
     if (!usable(upstream)) {
       const error = upstreamFailure(upstream);
       await discard(upstream);
@@ -848,7 +862,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     let upstream;
     try {
       upstream = await postUpstream(route, '/chat/completions', input.body,
-        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
+        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req, input);
     } catch (error) {
       if (signal.aborted) throw error;
       throw routeError(route, error);
@@ -861,6 +875,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const fallback = await compatibilityRefusal(upstream);
     await discard(upstream);
     if (fallback) {
+      input.reportFailure(status);
       try {
         await codexChat(route, req, input, res, signal);
         rememberResponses(route.base);
@@ -888,7 +903,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     let upstream;
     try {
       upstream = await postUpstream(route, '/responses', input.body,
-        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req);
+        headersFor(req, route, input.stream ? 'text/event-stream' : 'application/json', false), signal, req, input);
     } catch (error) {
       if (signal.aborted) throw error;
       throw routeError(route, error);
@@ -898,6 +913,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     const fallback = await compatibilityRefusal(upstream);
     await discard(upstream);
     if (fallback) {
+      input.reportFailure(status);
       try {
         const result = await codexResponses(route, req, input, res, signal);
         rememberResponses(route.base);
@@ -964,23 +980,37 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     let requestModel = '';
     let requestRoute = null;
     let finished = false;
-    const metrics = { failed: false, usage: null };
-    let clientStarted = false;
+    let metrics = null;
     let requestAttempts = 0;
-    const originalWriteHead = res.writeHead.bind(res);
-    res.writeHead = (...args) => { clientStarted = true; return originalWriteHead(...args); };
+    function reportKey(result) {
+      if (!metrics || metrics.reported) return;
+      metrics.reported = true;
+      if (typeof onKeyResult !== 'function') return;
+      const route = requestRoute;
+      result.latencyMs = Math.round(performance.now() - metrics.started);
+      Promise.resolve().then(() => onKeyResult(route, result)).catch(() => {});
+    }
+    function reportFailure(status, retryAfter) {
+      const classification = classifyFailure(status, { retryAfter });
+      if (status === 499) classification.kind = 'aborted';
+      reportKey({ ok: false, status, retryAfter, classification });
+      return classification;
+    }
     function finish() {
       if (finished) return;
       finished = true;
       active.delete(finish);
       clearTimeout(timer);
       lastMs = Math.round(performance.now() - started);
-      const succeeded = res.writableFinished && res.statusCode < 400 && !signal.aborted && !metrics.failed;
+      const succeeded = res.writableFinished && res.statusCode < 400 && !signal.aborted && !metrics?.failed;
       const item = { requestId, at: new Date().toISOString(), method: req.method,
         path: req.url === '/v1/models' || POST_PATHS.has(req.url) ? req.url : '/other',
         model: requestModel, status: res.statusCode || 0, ok: succeeded, ms: lastMs,
         siteName: requestRoute?.siteName || '', accountName: requestRoute?.accountName || '', keyId:requestRoute?.keyId||'', attempts:requestAttempts };
-      if (!succeeded) failed++;
+      if (!succeeded) {
+        failed++;
+        reportFailure(!res.writableFinished ? 499 : res.statusCode >= 400 ? res.statusCode : 502);
+      }
       else if (req.method === 'POST' && POST_PATHS.has(req.url)) {
         recordModel(lastMs, metrics.usage);
         if (metrics.usage) {
@@ -989,11 +1019,11 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
           item.outputTokens = metrics.usage.outputTokens;
         }
         if (typeof onModelResult === 'function' && requestModel && requestRoute) {
-          Promise.resolve(onModelResult(requestModel, lastMs, succeeded, requestRoute)).catch(() => {});
+          const { secretRef, ...route } = requestRoute;
+          const latencyMs = Math.round(performance.now() - metrics.started);
+          Promise.resolve().then(() => onModelResult(requestModel, latencyMs, succeeded, route)).catch(() => {});
         }
-        if (typeof onKeyResult === 'function' && succeeded && requestRoute) {
-          Promise.resolve(onKeyResult(requestRoute, { ok: true, latencyMs: lastMs, usage: metrics.usage, classification: { kind: 'ok' } })).catch(() => {});
-        }
+        reportKey({ ok: true, usage: metrics.usage, classification: { kind: 'ok' } });
       }
       recent.unshift(item);
       if (recent.length > 30) recent.length = 30;
@@ -1002,6 +1032,7 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
     function deadline(ms, code) {
       clearTimeout(timer);
       timer = setTimeout(() => {
+        reportFailure(code);
         controller.abort();
         fail(res, code, 'Request timed out');
       }, ms);
@@ -1042,7 +1073,14 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
       const candidates = index.get(input.model);
       if (!candidates) return fail(res, 404, 'Model not found');
       requestModel = input.model.slice(0, 200).replace(/[\r\n\x00-\x1f]/g, '');
-      input.metrics = metrics;
+      input.beginAttempt = (route, path) => {
+        if (signal.aborted || res.headersSent || res.destroyed || finished) throw new Error('Request already closed');
+        requestRoute = route;
+        requestAttempts++;
+        metrics = { path, started: performance.now(), failed: false, usage: null, reported: false };
+        input.metrics = metrics;
+      };
+      input.reportFailure = reportFailure;
       input.originalValue = input.value;
       input.originalBody = input.body;
       const ordered = orderCandidates(input.model, candidates);
@@ -1051,20 +1089,16 @@ function createRelay({ routes, strategy = () => 'order', port = 18947, fetchImpl
       let lastStatus = 502;
       for (let attempt = 0; attempt < Math.min(ordered.length, 3); attempt += 1) {
         const route = ordered[attempt];
-        requestRoute = route;
-        requestAttempts = attempt + 1;
         try {
           await dispatchRoute(route, req, input, res, signal, suffix);
           return;
         } catch (error) {
-          if (signal.aborted || clientStarted) break;
+          if (signal.aborted || res.destroyed || finished) break;
           const status = Number(error.status) >= 400 && Number(error.status) <= 599 ? Number(error.status) : 502;
           lastStatus = status;
           lastError = error;
-          const classification = classifyFailure(status, { retryAfter: error.retryAfter, now: Date.now() });
-          if (typeof onKeyResult === 'function') {
-            Promise.resolve(onKeyResult(route, { ok: false, status, retryAfter: error.retryAfter, classification })).catch(() => {});
-          }
+          const classification = reportFailure(status, error.retryAfter);
+          if (res.headersSent || res.writableEnded) break;
           const canRetry = status === 401 || classification.kind === 'cooldown' || (classification.kind === 'transient' && route.retryServerErrors === true);
           if (!canRetry || attempt >= 2) break;
         }
